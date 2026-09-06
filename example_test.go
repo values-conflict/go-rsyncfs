@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"strings"
 	"testing/fstest"
 )
@@ -46,6 +47,12 @@ func ExampleServer() {
 	})
 	if err != nil {
 		panic(err)
+	}
+
+	// the server's LogSink receives the log-level control frames its peer
+	// (the client) emits and forwards them to stderr
+	server.LogSink = func(code uint8, text string) {
+		fmt.Fprint(os.Stderr, text)
 	}
 
 	// the library has no listener of its own -- the caller owns the
@@ -167,11 +174,15 @@ func ExampleClient() {
 	addr, stop := startExampleServer(server)
 	defer stop()
 
-	// the [Client] is plain config: the module to open and a ConnectFunc
-	// that produces a connection to the daemon -- here a plain TCP dial,
-	// but an SSH session or any io.ReadWriter would work just as well
+	// the [Client] is plain config: the module to open, a ConnectFunc that
+	// produces a connection to the daemon (here a plain TCP dial, but an SSH
+	// session or any io.ReadWriter would work just as well), and a LogSink
+	// that forwards the daemon's log-level control frames to stderr
 	client := Client{
 		Module: "data",
+		LogSink: func(code uint8, text string) {
+			fmt.Fprint(os.Stderr, text)
+		},
 		ConnectFunc: func(string) (io.ReadWriter, error) {
 			return net.Dial("tcp", addr)
 		},

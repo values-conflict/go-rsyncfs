@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -168,9 +170,96 @@ func (w *Writer) writeFrame(code uint8, payload []byte) error {
 type Reader struct {
 	r   io.Reader
 	buf bytes.Buffer // accumulated payload from MSG_DATA frames
+
+	// LogSink, if set, receives every log-level control frame the peer emits
+	// (MsgInfo, MsgError, MsgWarning, and the sibling log codes).  MsgErrorXfer
+	// frames are not delivered here -- they are accumulated and attached to the
+	// error when the stream fails instead (see [XferError]); MsgNoop frames are
+	// ignored entirely.  The text is the wire payload verbatim (typically
+	// already newline-terminated), so log it with `log.Print` or `fmt.Fprint`
+	// rather than a `*ln` variant, which would add a second newline.
+	LogSink func(code uint8, text string)
+
+	// xferDiags accumulates MsgErrorXfer payloads in the order received; they
+	// are attached to a read error when the stream truncates (upstream's
+	// rwrite() latches them into got_xfer_error, which drives the exit status)
+	xferDiags []string
 }
 
 func NewReader(r io.Reader) *Reader { return &Reader{r: r} }
+
+// XferError is returned by [Reader.Read] and [Reader.ReadDataChunk] when the
+// stream fails after the peer emitted one or more MSG_ERROR_XFER frames.  It
+// carries the peer's transfer-error messages so a bare EOF / truncated-stream
+// error names the daemon's actual diagnostic instead of "unexpected EOF".
+type XferError struct {
+	Err   error    // the underlying read error (io.EOF, io.ErrUnexpectedEOF, ...)
+	Diags []string // the peer's MSG_ERROR_XFER payloads, in order
+}
+
+// cleanDiags trims the wire log-line terminator from each diagnostic so the
+// composed message reads cleanly; Diagnostics() still returns the raw payloads.
+func cleanDiags(diags []string) []string {
+	out := make([]string, len(diags))
+	for i, d := range diags {
+		out[i] = strings.TrimRight(d, "\r\n")
+	}
+	return out
+}
+
+func (e *XferError) Error() string {
+	s := "transfer interrupted"
+	if e.Err != nil {
+		s = e.Err.Error()
+	}
+	diags := cleanDiags(e.Diags)
+	switch len(diags) {
+	case 0:
+		return s
+	case 1:
+		return s + ": " + diags[0]
+	default:
+		return s + ": " + strconv.Itoa(len(diags)) + " peer transfer errors: " + strings.Join(diags, "; ")
+	}
+}
+
+func (e *XferError) Unwrap() error { return e.Err }
+
+// Diagnostics returns the peer's MSG_ERROR_XFER payloads, in order.
+func (e *XferError) Diagnostics() []string { return e.Diags }
+
+// XferDiagnostics returns the peer's MSG_ERROR_XFER payloads accumulated so
+// far, in order (nil if none).  Callers use it to annotate a non-read failure
+// -- like a checksum mismatch -- with the daemon's actual diagnostic, matching
+// the automatic [XferError] wrapping of read failures.
+func (r *Reader) XferDiagnostics() []string {
+	if len(r.xferDiags) == 0 {
+		return nil
+	}
+	diags := make([]string, len(r.xferDiags))
+	copy(diags, r.xferDiags)
+	return diags
+}
+
+// WithXferDiags wraps err with the peer's accumulated MSG_ERROR_XFER
+// diagnostics, so a non-read failure -- like a checksum mismatch -- carries
+// the daemon's actual reason, matching how [Reader.Read] wraps read failures.
+// err is returned unchanged when no diagnostics have accumulated.
+func (r *Reader) WithXferDiags(err error) error {
+	return r.fail(err)
+}
+
+// fail wraps a read error with any accumulated peer transfer-error diagnostics
+// so the daemon's actual message is attached to a bare EOF / truncated stream;
+// a nil error or an empty diagnostic list passes through unchanged.
+func (r *Reader) fail(err error) error {
+	if err == nil || len(r.xferDiags) == 0 {
+		return err
+	}
+	diags := make([]string, len(r.xferDiags))
+	copy(diags, r.xferDiags)
+	return &XferError{Err: err, Diags: diags}
+}
 
 // ReadDataChunk reads the next MSG_DATA frame's payload as a single chunk.
 // Returns the payload bytes without blocking for more frames.
@@ -184,7 +273,7 @@ func (r *Reader) ReadDataChunk() ([]byte, error) {
 		r.buf.Reset()
 	}
 
-	// Read the next MSG_DATA frame, dropping any interleaved logging /
+	// Read the next MSG_DATA frame, routing any interleaved logging /
 	// no-op frames (see Read) -- from the application's point of view
 	// they are invisible
 	var code uint8
@@ -193,7 +282,7 @@ func (r *Reader) ReadDataChunk() ([]byte, error) {
 	for {
 		code, payload, err = r.readFrame()
 		if err != nil {
-			return nil, err
+			return nil, r.fail(err)
 		}
 		if code == MsgData {
 			break
@@ -201,6 +290,7 @@ func (r *Reader) ReadDataChunk() ([]byte, error) {
 		if !isInfoMessage(code) {
 			return nil, fmt.Errorf("expected MSG_DATA, got code %d", code)
 		}
+		r.handleInfoFrame(code, payload)
 	}
 
 	if len(combined) > 0 {
@@ -212,7 +302,7 @@ func (r *Reader) ReadDataChunk() ([]byte, error) {
 
 // Read from the transparent buffer.  Fetches more MSG_DATA frames as needed.
 // This matches upstream's read_buf() behavior -- the caller never sees mux headers.
-// Peer logging and no-op control frames interleaved with the data (the MSG_INFO group, including the MSG_ERROR_XFER transfer-error frame, and the sibling log codes) are skipped the way upstream's read_a_msg() forwards them to the log inline; any other non-DATA message still returns an error so the caller can use RecvMsg.
+// Peer logging and no-op control frames interleaved with the data (the MSG_INFO group) are routed to LogSink or accumulated (MSG_ERROR_XFER) and never interrupt the data stream, matching upstream's read_a_msg() which consumes them inline; any other non-DATA message still returns an error so the caller can use RecvMsg, and a read failure that follows accumulated MSG_ERROR_XFER frames returns a *XferError.
 // Returns io.EOF only when the underlying reader returns EOF with no buffered data.
 func (r *Reader) Read(p []byte) (n int, err error) {
 	// Return buffered data first
@@ -224,12 +314,11 @@ func (r *Reader) Read(p []byte) (n int, err error) {
 	for {
 		code, payload, err := r.readFrame()
 		if err != nil {
-			return 0, err
+			return 0, r.fail(err)
 		}
 		if code != MsgData {
 			if isInfoMessage(code) {
-				// peer logging / no-op frame -- dropped (there is no log
-				// channel in this library to forward it to)
+				r.handleInfoFrame(code, payload)
 				continue
 			}
 			// Non-DATA message -- return error so caller can use RecvMsg
@@ -284,6 +373,23 @@ func (r *Reader) readFrame() (code uint8, payload []byte, err error) {
 		}
 	}
 	return code, payload, nil
+}
+
+// handleInfoFrame routes a logging / no-op control frame: MSG_ERROR_XFER is
+// accumulated for later error annotation (it never reaches LogSink -- the
+// sink is for observability, and a transfer error is not a log line), the
+// plain log codes go to LogSink if one is set, and MSG_NOOP is ignored.
+func (r *Reader) handleInfoFrame(code uint8, payload []byte) {
+	switch code {
+	case MsgErrorXfer:
+		r.xferDiags = append(r.xferDiags, string(payload))
+	case MsgNoop:
+		// keep-alive -- nothing to do
+	default:
+		if r.LogSink != nil {
+			r.LogSink(code, string(payload))
+		}
+	}
 }
 
 // isInfoMessage reports whether the peer's control frame is one of the logging / no-op messages that upstream's read_a_msg() forwards to the log (or ignores) inline, without interrupting the data stream -- a peer may send them at any point on a multiplexed channel (legitimate or otherwise), so a data reader must not treat them as protocol errors.

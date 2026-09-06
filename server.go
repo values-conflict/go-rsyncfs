@@ -15,6 +15,17 @@ type Server struct {
 	// Greeting is the greeting the server advertises on every connection.
 	// Zero-value fields are filled by [protocol.Greeting.ApplyDefaults].
 	Greeting protocol.Greeting
+
+	// LogSink, if set, receives every log-level control frame the peer emits
+	// except MSG_ERROR_XFER -- those are accumulated and attached to the
+	// transfer error instead, so a truncated stream names the peer's actual
+	// diagnostic.  Used for observability only; it does not affect the
+	// transfer outcome.  The code is a protocol/mux message code (MsgInfo,
+	// MsgError, MsgWarning, the sibling log codes); MsgNoop is not delivered.
+	// The text is the wire payload verbatim (typically already
+	// newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
+	// than a `*ln` variant, which would add a second newline.
+	LogSink func(code uint8, text string)
 }
 
 // ServerModule wraps a backing filesystem with rsync module configuration.

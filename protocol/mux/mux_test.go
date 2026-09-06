@@ -3,7 +3,11 @@ package mux
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -141,6 +145,125 @@ func TestReader_DropsLogFrames(t *testing.T) {
 	p := make([]byte, 1)
 	if _, err := r2.Read(p); err == nil {
 		t.Error("Read: expected an error for a non-logging non-DATA frame")
+	}
+}
+
+func TestReader_LogSinkSkipsXferFrames(t *testing.T) {
+	// LogSink gets the chatter codes (MsgInfo, MsgError, MsgWarning, the
+	// sibling codes) in order; MsgErrorXfer never reaches it (it is
+	// accumulated for error annotation instead) and MsgNoop is ignored.
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	w.Write([]byte("a"))
+	w.Flush()
+	writeRawFrame(&buf, MsgInfo, []byte("info line\n"))
+	writeRawFrame(&buf, MsgErrorXfer, []byte("read errors on receiver\n"))
+	writeRawFrame(&buf, MsgWarning, []byte("warn line\n"))
+	writeRawFrame(&buf, MsgNoop, nil)
+	w.Write([]byte("b"))
+	w.Flush()
+
+	r := NewReader(&buf)
+	var sink []string
+	r.LogSink = func(code uint8, text string) {
+		sink = append(sink, fmt.Sprintf("%d:%s", code, text))
+	}
+	got := make([]byte, 2)
+	if _, err := io.ReadFull(r, got); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(got) != "ab" {
+		t.Fatalf("got %q, want %q", got, "ab")
+	}
+	want := []string{
+		fmt.Sprintf("%d:info line\n", MsgInfo),
+		fmt.Sprintf("%d:warn line\n", MsgWarning),
+	}
+	if !reflect.DeepEqual(sink, want) {
+		t.Errorf("sink = %q, want %q", sink, want)
+	}
+}
+
+func TestReader_XferErrorAttachedToTruncatedStream(t *testing.T) {
+	// A MsgErrorXfer before a truncated stream is attached to the read error
+	// as a *XferError, even with no LogSink set -- the daemon's actual
+	// diagnostic replaces a bare EOF.
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	w.Write([]byte("partial"))
+	w.Flush()
+	writeRawFrame(&buf, MsgErrorXfer, []byte("read errors on sender: Input/output error\n"))
+	// the peer truncates here
+
+	r := NewReader(&buf)
+	p := make([]byte, 7)
+	if _, err := io.ReadFull(r, p); err != nil {
+		t.Fatalf("Read data: %v", err)
+	}
+	var xferErr *XferError
+	_, err := r.Read(p)
+	if err == nil {
+		t.Fatal("expected a read error on the truncated stream")
+	}
+	if !errors.As(err, &xferErr) {
+		t.Fatalf("error is not *XferError: %v (type %T)", err, err)
+	}
+	if !errors.Is(err, io.EOF) {
+		t.Errorf("XferError should wrap the underlying io.EOF: %v", err)
+	}
+	wantDiags := []string{"read errors on sender: Input/output error\n"} // raw payload, terminator preserved
+	if !reflect.DeepEqual(xferErr.Diagnostics(), wantDiags) {
+		t.Errorf("Diagnostics = %q, want %q", xferErr.Diagnostics(), wantDiags)
+	}
+	if !strings.Contains(xferErr.Error(), "read errors on sender: Input/output error") {
+		t.Errorf("Error() = %q, want it to carry the daemon diagnostic", xferErr.Error())
+	}
+}
+
+func TestReader_MultipleXferErrorsAggregated(t *testing.T) {
+	// Every MsgErrorXfer is kept, in order, and surfaced together.
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	w.Write([]byte{0x01})
+	w.Flush()
+	writeRawFrame(&buf, MsgErrorXfer, []byte("first error\n"))
+	writeRawFrame(&buf, MsgErrorXfer, []byte("second error\n"))
+
+	r := NewReader(&buf)
+	if _, err := io.ReadFull(r, []byte{1}); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	var xferErr *XferError
+	_, err := r.Read([]byte{1})
+	if !errors.As(err, &xferErr) {
+		t.Fatalf("not a *XferError: %v (type %T)", err, err)
+	}
+	want := []string{"first error\n", "second error\n"} // raw payloads, in order
+	if !reflect.DeepEqual(xferErr.Diagnostics(), want) {
+		t.Errorf("Diagnostics = %q, want %q", xferErr.Diagnostics(), want)
+	}
+	if !strings.Contains(xferErr.Error(), "first error") || !strings.Contains(xferErr.Error(), "second error") {
+		t.Errorf("Error() = %q, want both diagnostics", xferErr.Error())
+	}
+}
+
+func TestReader_EOFWithoutXferStaysPlain(t *testing.T) {
+	// A clean EOF with no accumulated transfer errors is not wrapped --
+	// WithXferDiags passes the error through unchanged.
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	w.Write([]byte("x"))
+	w.Flush()
+
+	r := NewReader(&buf)
+	if _, err := io.ReadFull(r, []byte{1}); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if _, err := r.Read([]byte{1}); !errors.Is(err, io.EOF) {
+		t.Error("clean EOF should not be wrapped")
+	}
+	if err := r.WithXferDiags(errors.New("checksum mismatch")); err == nil || err.Error() != "checksum mismatch" {
+		t.Errorf("WithXferDiags with no diags should pass through, got %v", err)
 	}
 }
 

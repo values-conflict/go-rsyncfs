@@ -385,7 +385,7 @@ func (s *Session) openFile(e *protocol.FlistEntry, ndx int32) (fs.File, error) {
 	}
 	got := protocol.FileChecksum(data, s.checksum, s.version, s.seed)
 	if !equalBytes(got, want) {
-		return nil, &fs.PathError{Op: "open", Path: e.Name, Err: errors.New("checksum mismatch")}
+		return nil, &fs.PathError{Op: "open", Path: e.Name, Err: s.mr.WithXferDiags(errors.New("checksum mismatch"))}
 	}
 
 	return &flistFile{info: flistInfo(baseName(e.Name), e), data: data}, nil

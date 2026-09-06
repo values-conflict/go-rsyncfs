@@ -95,32 +95,64 @@ func (w *Writer) SetBufferSize(size int)
 
 ### Reader
 
-Transparently unwraps MSG_DATA frames via `Read()`.  Control messages use `RecvMsg()`.
+Transparently unwraps MSG_DATA frames via `Read()`.  Control messages use `RecvMsg()`.  Interleaved log-level control frames are routed to the Reader's `LogSink` rather than dropped; `MSG_ERROR_XFER` frames are accumulated and attached to the error when the stream fails.
 
 ```go
 // Reader reads multiplexed frames from an io.Reader.
 // Normal data flows through Read(), which transparently fetches MSG_DATA frames.
 // Control messages use RecvMsg().
-type Reader struct{}
+type Reader struct {
+    // LogSink, if set, receives every log-level control frame the peer emits
+    // (MsgInfo, MsgError, MsgWarning, the sibling log codes) as raw text.
+    // MsgErrorXfer frames are not delivered here (accumulated for error
+    // annotation instead); MsgNoop frames are ignored.  The text is the raw
+    // wire payload (typically already newline-terminated), so log it with
+    // `log.Print` or `fmt.Fprint` rather than a `*ln` variant.
+    LogSink func(code uint8, text string)
+}
 
 func NewReader(r io.Reader) *Reader
 
 // Read from the transparent buffer.  Fetches more MSG_DATA frames as needed.
-// Interleaved logging / no-op control frames (the MSG_INFO group --
-// MSG_ERROR_XFER, MSG_INFO, MSG_ERROR, MSG_WARNING, the sibling log codes --
-// and MSG_NOOP) are consumed and dropped -- a peer may send them at any
-// point (an rsync daemon emits MSG_ERROR_XFER per transfer error) and they
-// must not interrupt the data stream.  Any other non-DATA message returns an
-// error (not io.EOF), so the caller can switch to RecvMsg().
+// Interleaved log-level control frames (the MSG_INFO group) are routed to
+// LogSink (or dropped when it is nil) -- a peer may send them at any point
+// (an rsync daemon emits MSG_ERROR_XFER per transfer error) and they must not
+// interrupt the data stream; MSG_ERROR_XFER frames are accumulated instead.
+// If the stream then fails (EOF / truncation) and diagnostics have accumulated,
+// the error is a *XferError carrying the peer's transfer-error messages.  Any
+// other non-DATA message returns an error (not io.EOF), so the caller can
+// switch to RecvMsg().
 func (r *Reader) Read(p []byte) (n int, err error)
 
 // RecvMsg reads a non-DATA message, skipping any pending MSG_DATA data.
 func (r *Reader) RecvMsg() (code uint8, payload []byte, err error)
 
 // ReadDataChunk reads the next MSG_DATA frame payload as a single chunk,
-// dropping any interleaved logging / no-op control frames as Read() does.
+// routing any interleaved logging / no-op control frames as Read() does.
 // Useful for bounded reads (file lists) where the caller needs the frame boundary.
 func (r *Reader) ReadDataChunk() ([]byte, error)
+
+// XferError is returned by Read and ReadDataChunk when the stream fails after
+// the peer emitted one or more MSG_ERROR_XFER frames.  It carries the peer's
+// transfer-error messages so a bare EOF / truncated-stream error names the
+// daemon's actual diagnostic instead of "unexpected EOF".  Unwrap() returns
+// the underlying read error; the composed message trims each line's wire
+// terminator while Diagnostics() returns the raw payloads.
+type XferError struct{}
+
+func (e *XferError) Error() string
+func (e *XferError) Unwrap() error
+// Diagnostics returns the peer's MSG_ERROR_XFER payloads, in order (raw).
+func (e *XferError) Diagnostics() []string
+
+// XferDiagnostics returns the peer's MSG_ERROR_XFER payloads accumulated so
+// far, in order (nil if none), so a caller can annotate a non-read failure
+// (like a checksum mismatch) with the daemon's actual diagnostic.
+func (r *Reader) XferDiagnostics() []string
+
+// WithXferDiags wraps err with the accumulated MSG_ERROR_XFER diagnostics
+// (passing err through unchanged when none have accumulated).
+func (r *Reader) WithXferDiags(err error) error
 
 // ErrPayloadTooLarge is returned by Writer when a single SendMsg payload
 // would not fit in the header's 24-bit length field (max ~16MB per frame).
@@ -651,6 +683,17 @@ type Server struct {
     // Greeting is the greeting the server advertises on every connection.
     // Zero-value fields are filled by [protocol.Greeting.ApplyDefaults].
     Greeting protocol.Greeting
+
+    // LogSink, if set, receives every log-level control frame the peer emits
+    // except MSG_ERROR_XFER -- those are accumulated and attached to the
+    // transfer error instead, so a truncated stream names the peer's actual
+    // diagnostic.  Used for observability only; it does not affect the
+    // transfer outcome.  The code is a protocol/mux message code (MsgInfo,
+    // MsgError, MsgWarning, the sibling log codes); MsgNoop is not delivered.
+    // The text is the wire payload verbatim (typically already
+    // newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
+    // than a `*ln` variant.
+    LogSink func(code uint8, text string)
 }
 
 func NewServer(mods ...*ServerModule) (*Server, error)
@@ -687,7 +730,7 @@ func (s *Server) HandleConnection(rw io.ReadWriter) error
 - `Server.Greeting` and `ServerModule.AuthCallback` are direct fields, not passed per-call.  This prevents per-connection config mutation and keeps the API surface minimal -- there's no `HandleOptions` struct to wire up on every call.
 - Auth is per-module (via `ServerModule.AuthCallback`), matching rsync's per-module secrets file model.
 - The server's output is multiplexed on every supported protocol version (started in the handshake for proto < 23, in the transfer phase for proto 23 and up); its input (filter list, selectors) is multiplexed for proto >= 30 and raw below.  This I/O mode split is internal to `HandleConnection`.
-- Peer logging control frames interleaved on the multiplexed input (the MSG_INFO group, see [protocol/mux]) are consumed and dropped by the mux reader, so a daemon that logs a transfer error mid-protocol does not abort the data stream.
+- Peer logging control frames interleaved on the multiplexed input (the MSG_INFO group, see [protocol/mux]) are routed to `Server.LogSink` (or dropped when it is nil); `MSG_ERROR_XFER` frames are accumulated and attached to the transfer error instead, so a truncated stream names the peer's actual diagnostic.  Either way a mid-protocol log frame does not interrupt the data stream.
 
 ### Client
 
@@ -712,6 +755,17 @@ type Client struct {
     // (base64 encoding is handled by the library).
     // Nil means anonymous access.  Use PasswordAuth for standard flow.
     AuthResponse func(digest string, challenge []byte) ([]byte, error)
+
+    // LogSink, if set, receives every log-level control frame the daemon
+    // emits except MSG_ERROR_XFER -- those are accumulated and attached to
+    // the transfer error instead, so a truncated stream names the daemon's
+    // actual diagnostic.  Used for observability only; it does not affect
+    // the transfer outcome.  The code is a protocol/mux message code
+    // (MsgInfo, MsgError, MsgWarning, the sibling log codes); MsgNoop is not
+    // delivered.  The text is the wire payload verbatim (typically already
+    // newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
+    // than a `*ln` variant.
+    LogSink func(code uint8, text string)
 
     // ConnectFunc creates a new connection to the rsync server.
     // The moduleName argument is the target module, or "" for #list.

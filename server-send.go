@@ -97,7 +97,9 @@ func (s *Server) doServerSender(rw io.ReadWriter, h *handshakeResult) error {
 	}
 	st.out = st.mw
 	if h.ver >= 30 {
-		st.in = mux.NewReader(rw)
+		in := mux.NewReader(rw)
+		in.LogSink = s.LogSink
+		st.in = in
 	}
 	// Push pending mux output to the wire before each read.  Upstream's
 	// iobuf does the same inside perform_io: whenever it blocks waiting

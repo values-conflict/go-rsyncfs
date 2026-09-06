@@ -34,6 +34,17 @@ type Client struct {
 	// password+challenge digest flow.
 	AuthResponse func(digest string, challenge []byte) ([]byte, error)
 
+	// LogSink, if set, receives every log-level control frame the daemon
+	// emits except MSG_ERROR_XFER -- those are accumulated and attached to
+	// the transfer error instead, so a truncated stream names the daemon's
+	// actual diagnostic.  Used for observability only; it does not affect the
+	// transfer outcome.  The code is a protocol/mux message code (MsgInfo,
+	// MsgError, MsgWarning, the sibling log codes); MsgNoop is not delivered.
+	// The text is the wire payload verbatim (typically already
+	// newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
+	// than a `*ln` variant, which would add a second newline.
+	LogSink func(code uint8, text string)
+
 	// ConnectFunc creates a new connection to the rsync server.
 	// Required for root mode (Module == ""). The moduleName argument
 	// is the target module name, or empty string for a #list request.

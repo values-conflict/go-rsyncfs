@@ -198,6 +198,7 @@ func (c Client) runHandshake(rw io.ReadWriter, s *Session) error {
 	// plain bytes.  The client's output only becomes framed from proto 30
 	// on (client_run), raw below.
 	s.mr = mux.NewReader(rw)
+	s.mr.LogSink = c.LogSink
 	if version >= 30 {
 		s.mw = mux.NewWriter(rw)
 		s.out = s.mw
