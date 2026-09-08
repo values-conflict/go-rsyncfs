@@ -16,7 +16,7 @@ import (
 // connection; the returned stop function closes the listener.  It returns
 // the listener's "host:port" address.
 func startExampleServer(s *Server) (string, func()) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, release, err := reserveTestPortFor("example")
 	if err != nil {
 		panic(err)
 	}
@@ -32,7 +32,10 @@ func startExampleServer(s *Server) (string, func()) {
 			}()
 		}
 	}()
-	return ln.Addr().String(), func() { _ = ln.Close() }
+	return ln.Addr().String(), func() {
+		_ = ln.Close()
+		release()
+	}
 }
 
 // ExampleServer creates a [Server] with a single module backed by [fstest.MapFS] and serves it over a loopback TCP socket, one [Server.HandleConnection] goroutine per connection, then pulls a file from it with a [Client].

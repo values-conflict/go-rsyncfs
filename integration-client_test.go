@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,23 +81,63 @@ func daemonProtoVersionFor(t *testing.T, binPath string) (int, bool) {
 func startTestDaemon(t *testing.T, rsyncBin, srcDir, moduleName string) (string, func()) {
 	t.Helper()
 
-	// reserve an ephemeral port, then hand it to the daemon
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve port: %v", err)
+	// the daemon has to bind its own port, and between us closing our
+	// reservation listener and the daemon's single bind syscall there is a
+	// window in which the port is unowned: the kernel may hand that number
+	// to another in-flight test's ephemeral reservation, and if the daemon's
+	// bind lands on that squatter it dies without retry (exit 10, "unable
+	// to bind any inbound sockets").  reserveTestPort keeps other tests off
+	// the port for the daemon's lifetime, but it cannot stop the kernel
+	// from briefly handing the number out during the window, so when the
+	// daemon loses the race we try again with a fresh port
+	for attempt := 1; ; attempt++ {
+		addr, stop, ok := startTestDaemonAttempt(t, rsyncBin, srcDir, moduleName, attempt)
+		if ok {
+			return addr, stop
+		}
+		if attempt == 3 {
+			t.Fatalf("daemon did not start after %d attempts", attempt)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// startTestDaemonAttempt is one shot at starting the daemon and getting it
+// to answer a full greeting handshake; on success it returns the address
+// and a stop function, on failure it logs the diagnostics and returns
+// ok=false
+func startTestDaemonAttempt(t *testing.T, rsyncBin, srcDir, moduleName string, attempt int) (string, func(), bool) {
+	t.Helper()
+
+	// reserve an ephemeral port, then hand it to the daemon; the port
+	// stays registered until stop() so no other in-flight test can be
+	// handed the same number while this test's daemon is claiming it
+	// (see reserveTestPort)
+	l, releasePort := reserveTestPort(t)
 	_, port, _ := net.SplitHostPort(l.Addr().String())
 	addr := "127.0.0.1:" + port
+
+	// watch the port until this attempt ends, logging every socket that
+	// appears on or leaves it; if the daemon's bind ever loses the port to
+	// something else, this shows what it was
+	watchStop := make(chan struct{})
+	defer close(watchStop)
+	go watchPortSockets(t, port, time.Now(), watchStop)
+
 	l.Close()
 
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "rsyncd.conf")
+	// log to a file rather than the default syslog: a daemon-mode rsync
+	// sends everything (including its fatal startup errors) to syslog, so
+	// without this there is nothing to read when the daemon dies at startup
 	cfgBody := fmt.Sprintf(`motd file = %s
+log file = %s
 [%s]
 path = %s
 use chroot = no
 read only = yes
-`, filepath.Join(dir, "nonexistent-motd"), moduleName, srcDir)
+`, filepath.Join(dir, "nonexistent-motd"), filepath.Join(dir, "daemon.log"), moduleName, srcDir)
 	if err := os.WriteFile(cfg, []byte(cfgBody), 0o600); err != nil {
 		t.Fatalf("write daemon config: %v", err)
 	}
@@ -108,27 +149,221 @@ read only = yes
 		t.Fatalf("start daemon: %v", err)
 	}
 
-	stop := func() {
-		cmd.Process.Kill()
-		cmd.Wait()
+	// a single Wait owned by a goroutine so the probe loop can notice the
+	// daemon dying without contending with stop(); the buffered channel
+	// means nobody is required to consume it
+	var (
+		exitMu  sync.Mutex
+		exitRes error
+	)
+	exitCh := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		exitMu.Lock()
+		exitRes = err
+		exitMu.Unlock()
+		exitCh <- err
+	}()
+	exitStatus := func() (error, bool) {
+		exitMu.Lock()
+		defer exitMu.Unlock()
+		return exitRes, exitRes != nil
 	}
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cmd.Process.Kill()
+			<-exitCh
+			releasePort()
+		})
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("daemon stderr: %s", strings.TrimSpace(stderr.String()))
+			if exit, dead := exitStatus(); dead {
+				t.Logf("daemon exit: %v", exit)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "daemon.log")); err == nil {
+				t.Logf("daemon log:\n%s", strings.TrimSpace(string(data)))
+			}
+		}
+	})
 
-	// wait until the daemon accepts connections
-	deadline := time.Now().Add(10 * time.Second)
+	// wait until the daemon answers a full greeting handshake.  a bare dial
+	// isn't enough: during the startup window the port can be briefly
+	// held by another test's ephemeral reservation, and a dial to it would
+	// succeed, then get reset the moment that listener closes.  only the
+	// real daemon answers the greeting, and once it has, it owns the port
+	// for the rest of the test
+	deadline := time.Now().Add(5 * time.Second)
+	var err error
 	for {
-		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
-		if err == nil {
-			conn.Close()
+		if exit, dead := exitStatus(); dead {
+			err = exit
 			break
 		}
-		if time.Now().After(deadline) {
-			stop()
-			t.Fatalf("daemon did not start listening on %s: %v\nstderr:\n%s", addr, err, stderr)
+		var conn net.Conn
+		conn, err = net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			if _, werr := conn.Write([]byte("@RSYNCD: 30\n" + moduleName + "\n")); werr == nil {
+				conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+				buf := make([]byte, 128)
+				n, rerr := conn.Read(buf)
+				if rerr != nil {
+					err = rerr
+				}
+				if rerr == nil && n > 0 {
+					conn.Close()
+					return addr, stop, true
+				}
+			} else {
+				err = werr
+			}
+			conn.Close()
+		}
+		if err != nil && time.Now().After(deadline) {
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	return addr, stop
+	// this attempt failed: log what we can find out, then reap the daemon
+	// (it may have died on its own, e.g. unable to bind the port)
+	state := procState(cmd.Process.Pid)
+	stop()
+	t.Logf("attempt %d: no daemon answer on %s (%v): %s", attempt, addr, err, state)
+	t.Logf("attempt %d: port %s holders: %s", attempt, port, portHolders(port))
+	if data, derr := os.ReadFile(filepath.Join(dir, "daemon.log")); derr == nil {
+		t.Logf("attempt %d: daemon log:\n%s", attempt, strings.TrimSpace(string(data)))
+	}
+	return "", nil, false
+}
+
+// watchPortSockets polls /proc/net/tcp[6] roughly once a millisecond and
+// logs the appearance and disappearance of every socket on the given port,
+// for test diagnostics; it stops when stop is closed.  on systems without
+// the expected /proc files it logs nothing.
+func watchPortSockets(t *testing.T, port string, started time.Time, stop <-chan struct{}) {
+	t.Helper()
+	want := ":" + portToHex(port)
+	live := map[string]string{}
+	lived := map[string]time.Time{}
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		now := map[string]string{}
+		for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+			data, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				fl := strings.Fields(line)
+				if len(fl) < 10 || !strings.HasSuffix(fl[1], want) {
+					continue
+				}
+				now[fl[9]] = fl[1] + " state=" + fl[3]
+			}
+		}
+		for ino, desc := range now {
+			if _, ok := live[ino]; !ok {
+				lived[ino] = time.Now()
+				t.Logf("port %s: %s holder=%s appeared (+%dms)", port, desc, socketHolder(ino), time.Since(started).Milliseconds())
+			}
+		}
+		for ino, desc := range live {
+			if _, ok := now[ino]; !ok {
+				t.Logf("port %s: %s gone (+%dms, lived %dms)", port, desc, time.Since(started).Milliseconds(), time.Since(lived[ino]).Milliseconds())
+				delete(live, ino)
+				delete(lived, ino)
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// portHolders lists the processes holding sockets on a port (any state,
+// v4 and v6), for test diagnostics; on systems without the expected /proc
+// files it just says so
+func portHolders(port string) string {
+	want := ":" + portToHex(port)
+	var inos []string
+	for _, f := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return "unreadable"
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fl := strings.Fields(line)
+			if len(fl) < 10 || !strings.HasSuffix(fl[1], want) {
+				continue
+			}
+			desc := fmt.Sprintf("%s(state %s)", fl[1], fl[3])
+			if h := socketHolder(fl[9]); h != "" {
+				desc += " holder=" + h
+			}
+			inos = append(inos, desc)
+		}
+	}
+	if len(inos) == 0 {
+		return "none"
+	}
+	return strings.Join(inos, ", ")
+}
+
+// portToHex renders a decimal port the way /proc/net/tcp does
+func portToHex(port string) string {
+	n := 0
+	for _, c := range port {
+		n = n*10 + int(c-'0')
+	}
+	return strings.ToUpper(fmt.Sprintf("%04X", n))
+}
+
+// socketHolder finds the process (pid/command) holding a socket inode
+func socketHolder(inode string) string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		fds, err := os.ReadDir(filepath.Join("/proc", e.Name(), "fd"))
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			link, _ := os.Readlink(filepath.Join("/proc", e.Name(), "fd", fd.Name()))
+			if link == "socket:["+inode+"]" {
+				cmdline, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+				return e.Name() + "/" + strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
+			}
+		}
+	}
+	return ""
+}
+
+// procState returns a short /proc snapshot of a process (state, parent,
+// kernel wait channel) for test diagnostics; on systems without a matching
+// /proc entry it just says so
+func procState(pid int) string {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "unreadable"
+	}
+	s := string(stat)
+	i := strings.LastIndex(s, ") ")
+	if i < 0 || len(strings.Fields(s[i+2:])) < 2 {
+		return "unparsed"
+	}
+	f := strings.Fields(s[i+2:])
+	wch, _ := os.ReadFile(fmt.Sprintf("/proc/%d/wchan", pid))
+	return fmt.Sprintf("state=%s ppid=%s wchan=%s", f[0], f[1], strings.TrimSpace(string(wch)))
 }
 
 // TestIntegration_ClientConnect_RealDaemon runs [Client.Connect] against
@@ -148,6 +383,8 @@ func TestIntegration_ClientConnect_RealDaemon(t *testing.T) {
 	for _, rsyncBin := range rsyncBinPaths(t) {
 		base := filepath.Base(rsyncBin)
 		t.Run(base, func(t *testing.T) {
+			t.Parallel()
+
 			wantVer, known := daemonProtoVersionFor(t, rsyncBin)
 			if !known {
 				t.Skipf("could not determine protocol version for %s", base)
@@ -219,6 +456,14 @@ func TestIntegration_ClientVersionDowngrade(t *testing.T) {
 		t.Skip("skipping integration test in -short mode")
 	}
 
+	// the subtests share the single daemon started below -- the daemon forks
+	// per connection, so parallel connections are fine.  the stop is
+	// registered via t.Cleanup rather than defer, because a parent's defers
+	// run when the test function returns (before the parallel subtests
+	// resume) while a parent's cleanups wait for its subtests to finish
+	// first
+	t.Parallel()
+
 	bins := rsyncBinPaths(t)
 	if len(bins) == 0 {
 		t.Skip("no rsync binary found")
@@ -241,10 +486,12 @@ func TestIntegration_ClientVersionDowngrade(t *testing.T) {
 		t.Fatalf("write fixture: %v", err)
 	}
 	addr, stop := startTestDaemon(t, rsyncBin, srcDir, "testmod")
-	defer stop()
+	t.Cleanup(stop)
 
 	for _, wantVer := range []int{27, 29, 30, 31} {
 		t.Run(strconv.Itoa(wantVer), func(t *testing.T) {
+			t.Parallel()
+
 			conn, err := net.Dial("tcp", addr)
 			if err != nil {
 				t.Fatalf("dial daemon: %v", err)
@@ -340,6 +587,8 @@ func TestIntegration_ClientOpen_RealDaemon(t *testing.T) {
 	for _, rsyncBin := range rsyncBinPaths(t) {
 		base := filepath.Base(rsyncBin)
 		t.Run(base, func(t *testing.T) {
+			t.Parallel()
+
 			if _, known := daemonProtoVersionFor(t, rsyncBin); !known {
 				t.Skipf("could not determine protocol version for %s", base)
 			}
@@ -473,6 +722,8 @@ func TestIntegration_ClientOpenRoot_RealDaemon(t *testing.T) {
 	for _, rsyncBin := range rsyncBinPaths(t) {
 		base := filepath.Base(rsyncBin)
 		t.Run(base, func(t *testing.T) {
+			t.Parallel()
+
 			if _, known := daemonProtoVersionFor(t, rsyncBin); !known {
 				t.Skipf("could not determine protocol version for %s", base)
 			}

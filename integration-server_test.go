@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -55,6 +56,60 @@ func wireStack(w io.Writer) {
 			break
 		}
 	}
+}
+
+// testPorts tracks which test currently owns each reserved localhost
+// port.  a daemon's port is briefly unowned between the test closing its
+// reservation listener and the daemon binding its own socket, and the
+// kernel can hand that very number to another in-flight test's ephemeral
+// reservation during the gap; that stray listener can answer a connection
+// aimed at the daemon and then go away, dropping the connection
+// mid-flight.  registering every reserved port for as long as the daemon
+// or listener lives keeps other tests off a number until it is really
+// free.
+var testPorts = struct {
+	sync.Mutex
+	owners map[string]string
+}{owners: make(map[string]string)}
+
+// reserveTestPortFor reserves an ephemeral localhost port that no other
+// in-flight test owns; owner labels the registration for diagnostics; the
+// returned release function drops the registration (call it when the port
+// is no longer bound).
+func reserveTestPortFor(owner string) (net.Listener, func(), error) {
+	for {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, nil, err
+		}
+		_, port, _ := net.SplitHostPort(l.Addr().String())
+		testPorts.Lock()
+		_, taken := testPorts.owners[port]
+		if !taken {
+			testPorts.owners[port] = owner
+		}
+		testPorts.Unlock()
+		if taken {
+			l.Close()
+			continue
+		}
+		release := func() {
+			testPorts.Lock()
+			delete(testPorts.owners, port)
+			testPorts.Unlock()
+		}
+		return l, release, nil
+	}
+}
+
+// reserveTestPort is [reserveTestPortFor] for tests, fatalling on error
+func reserveTestPort(t *testing.T) (net.Listener, func()) {
+	t.Helper()
+	l, release, err := reserveTestPortFor(t.Name())
+	if err != nil {
+		t.Fatalf("reserve port: %v", err)
+	}
+	return l, release
 }
 
 // rsyncBinPaths returns every rsync binary available for testing: the
@@ -131,6 +186,8 @@ func TestIntegration_RsyncClientPull(t *testing.T) {
 
 	for _, rsyncBin := range rsyncBinPaths(t) {
 		t.Run(filepath.Base(rsyncBin), func(t *testing.T) {
+			t.Parallel()
+
 			srcDir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), content, 0o644); err != nil {
 				t.Fatalf("write source file: %v", err)
@@ -145,10 +202,8 @@ func TestIntegration_RsyncClientPull(t *testing.T) {
 				t.Fatalf("NewServer: %v", err)
 			}
 
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatalf("listen: %v", err)
-			}
+			l, releasePort := reserveTestPort(t)
+			defer releasePort()
 			defer l.Close()
 
 			host, port, _ := net.SplitHostPort(l.Addr().String())
