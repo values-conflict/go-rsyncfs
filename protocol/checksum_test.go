@@ -36,7 +36,7 @@ func TestChecksum1(t *testing.T) {
 }
 
 func TestChecksum1_RoundTrip(t *testing.T) {
-	// Verify that the rolling checksum is consistent across multiple calls.
+	// verify that the rolling checksum is consistent across multiple calls
 	data := []byte("the quick brown fox jumps over the lazy dog")
 	want := Checksum1(data)
 	for i := 0; i < 100; i++ {
@@ -83,16 +83,16 @@ func TestChecksum2_MD4(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Checksum2(tc.data, "md4", tc.s2Length, tc.seed, tc.seedFix)
+			got := Checksum2(tc.data, "md4", 29, tc.s2Length, tc.seed, tc.seedFix)
 			if !bytes.Equal(got, tc.want) {
 				t.Errorf("Checksum2(md4, %s) = %x, want %x", tc.name, got, tc.want)
 			}
 		})
 	}
 
-	// MD4 always appends the seed, so seedFix must not change the result.
+	// MD4 always appends the seed, so seedFix must not change the result
 	data := []byte("test data")
-	if !bytes.Equal(Checksum2(data, "md4", 16, 12345, true), Checksum2(data, "md4", 16, 12345, false)) {
+	if !bytes.Equal(Checksum2(data, "md4", 29, 16, 12345, true), Checksum2(data, "md4", 29, 16, 12345, false)) {
 		t.Error("md4 result changed with seedFix, want invariant")
 	}
 }
@@ -142,7 +142,7 @@ func TestChecksum2_MD5(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Checksum2(tc.data, "md5", tc.s2Length, tc.seed, tc.seedFix)
+			got := Checksum2(tc.data, "md5", 29, tc.s2Length, tc.seed, tc.seedFix)
 			if !bytes.Equal(got, tc.want) {
 				t.Errorf("Checksum2(md5, %s) = %x, want %x", tc.name, got, tc.want)
 			}
@@ -151,7 +151,7 @@ func TestChecksum2_MD5(t *testing.T) {
 }
 
 func TestChecksum2_UnsupportedDigest(t *testing.T) {
-	got := Checksum2([]byte("test"), "sha256", 32, 0, false)
+	got := Checksum2([]byte("test"), "sha256", 29, 32, 0, false)
 	if got != nil {
 		t.Errorf("Checksum2(sha256) = %v, want nil", got)
 	}
@@ -255,28 +255,28 @@ func TestSumHead_PipeRoundTrip(t *testing.T) {
 }
 
 func TestChecksum2_ZeroSeed(t *testing.T) {
-	// seed=0 should produce the same result as no seed at all.
+	// seed=0 should produce the same result as no seed at all
 	data := []byte("test data")
 
-	md4NoSeed := Checksum2(data, "md4", 16, 0, false)
-	md4ZeroSeed := Checksum2(data, "md4", 16, 0, true)
+	md4NoSeed := Checksum2(data, "md4", 29, 16, 0, false)
+	md4ZeroSeed := Checksum2(data, "md4", 29, 16, 0, true)
 	if !bytes.Equal(md4NoSeed, md4ZeroSeed) {
 		t.Errorf("md4 seed=0 mismatch: no-seed=%x, zero-seed=%x", md4NoSeed, md4ZeroSeed)
 	}
 
-	md5NoSeed := Checksum2(data, "md5", 16, 0, false)
-	md5ZeroSeed := Checksum2(data, "md5", 16, 0, true)
+	md5NoSeed := Checksum2(data, "md5", 29, 16, 0, false)
+	md5ZeroSeed := Checksum2(data, "md5", 29, 16, 0, true)
 	if !bytes.Equal(md5NoSeed, md5ZeroSeed) {
 		t.Errorf("md5 seed=0 mismatch: no-seed=%x, zero-seed=%x", md5NoSeed, md5ZeroSeed)
 	}
 }
 
 func TestChecksum2_SeedFixDifference(t *testing.T) {
-	// MD5 branches on seedFix: prepended and appended seeds must differ.
+	// MD5 branches on seedFix: prepended and appended seeds must differ
 	data := []byte("test data")
 
-	md5Prepended := Checksum2(data, "md5", 16, 12345, true)
-	md5Appended := Checksum2(data, "md5", 16, 12345, false)
+	md5Prepended := Checksum2(data, "md5", 29, 16, 12345, true)
+	md5Appended := Checksum2(data, "md5", 29, 16, 12345, false)
 	if bytes.Equal(md5Prepended, md5Appended) {
 		t.Error("md5 seedFix=true and seedFix=false produced identical results")
 	}

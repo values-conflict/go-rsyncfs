@@ -57,8 +57,7 @@ func (b *pipeBuf) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	total := 0
 	for len(p) > 0 {
-		// wait until at least one byte fits; a single Write larger than the
-		// whole buffer drains in chunks as the reader consumes
+		// wait until at least one byte fits; a single Write larger than the whole buffer drains in chunks as the reader consumes
 		for b.buf.Len() >= b.cap && !b.closed {
 			b.cond.Wait()
 		}

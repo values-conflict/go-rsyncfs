@@ -7,7 +7,7 @@ import (
 // WriteVstring writes a length-prefixed string to w.
 // Format: 1-byte length if len < 128, 2-byte length if len >= 128.
 // Max length is 32767 (0x7FFF).
-// Source: .upstream/io.c:2482, `void write_vstring(int f, const char *str, int len)`
+// Source: .upstream/io.c:2527, `void write_vstring(int f, const char *str, int len)`
 func WriteVstring(w io.Writer, s string) error {
 	length := len(s)
 	if length > 0x7FFF {
@@ -37,7 +37,7 @@ func WriteVstring(w io.Writer, s string) error {
 
 // ReadVstring reads a length-prefixed string from r.
 // Format: 1-byte length if len < 128, 2-byte length if len >= 128.
-// Source: .upstream/io.c:2174, `int read_vstring(int f, char *buf, int bufsize)`
+// Source: .upstream/io.c:2219, `int read_vstring(int f, char *buf, int bufsize)`
 func ReadVstring(r io.Reader) (string, error) {
 	var b [1]byte
 	if _, err := io.ReadFull(r, b[:]); err != nil {

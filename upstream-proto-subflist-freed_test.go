@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test proto-subflist-freed_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Skipped port: upstream testsuite test proto-subflist-freed_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // The upstream test: in inc_recurse mode the receiver frees each flist as it finishes; when the last goes, first_flist is set to NULL and the shared file pool is destroyed, but the global dir_flist still points into it.  A sub-flist marker sent at that point used to write FLAG_GOT_DIR_FLIST into the freed entry (a use-after-free).  The fix refuses the marker up front when first_flist is NULL ("refusing sub-flist after final flist was freed").
 //

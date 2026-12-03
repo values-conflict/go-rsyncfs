@@ -23,6 +23,11 @@ func WriteGreeting(w io.Writer, g Greeting) error {
 	return err
 }
 
+// maxLineLength bounds a peer-supplied handshake line or argument (upstream BIGPATHBUFLEN, the buffer both are read into).
+const maxLineLength = 4096 + 1024
+
+var errLineTooLong = errors.New("line too long")
+
 // readLine reads from r until a newline character is encountered.
 // The returned string does not include the trailing newline.
 func readLine(r io.Reader) (string, error) {
@@ -34,6 +39,9 @@ func readLine(r io.Reader) (string, error) {
 		}
 		if b == '\n' {
 			break
+		}
+		if buf.Len() >= maxLineLength {
+			return "", errLineTooLong
 		}
 		buf.WriteByte(b)
 	}
@@ -81,51 +89,42 @@ func WriteModuleList(w io.Writer, modules []ModuleInfo, version int) error {
 	return nil
 }
 
-// ReadAuthChallenge reads the server's response to a module request and
-// returns the base64-decoded auth challenge.  It returns nil, nil if the
-// server sends @RSYNCD: OK (authenticated or no auth required), and an
-// error for an @ERROR: line or an @RSYNCD: EXIT.
+// ReadAuthChallenge reads the server's response to a module request and returns the auth challenge, as the text to be hashed.  It returns "" if the server sends @RSYNCD: OK (authenticated or no auth required), and an error for an @ERROR: line or an @RSYNCD: EXIT.
 //
-// Lines that are none of the above are MOTD (or module-listing) lines the
-// daemon may interleave before the answer; the upstream client reads and
-// drops them (start_inband_exchange's response loop), so this skips them
-// and keeps reading.
-func ReadAuthChallenge(r io.Reader) ([]byte, error) {
+// Lines that are none of the above are MOTD (or module-listing) lines the daemon may interleave before the answer; the upstream client reads and drops them (start_inband_exchange's response loop), so this skips them and keeps reading.
+func ReadAuthChallenge(r io.Reader) (string, error) {
 	for {
 		line, err := readLine(r)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 
 		if err := ParseError(line); err != nil {
-			return nil, err
+			return "", err
 		}
 
 		if strings.HasPrefix(line, "@RSYNCD: OK") {
-			return nil, nil
+			return "", nil
 		}
 
 		if strings.HasPrefix(line, "@RSYNCD: EXIT") {
-			return nil, fmt.Errorf("server exited the module connection: %s", line)
+			return "", fmt.Errorf("server exited the module connection: %s", line)
 		}
 
 		if challenge, ok := strings.CutPrefix(line, "@RSYNCD: AUTHREQD "); ok {
-			challenge = strings.TrimSpace(challenge)
-			data, err := base64.StdEncoding.DecodeString(challenge)
-			if err != nil {
-				return nil, fmt.Errorf("decode auth challenge: %w", err)
+			if challenge = strings.TrimSpace(challenge); challenge == "" {
+				return "", errors.New("empty auth challenge")
 			}
-			return data, nil
+			return challenge, nil
 		}
 
 		// MOTD line: skip and read the next response
 	}
 }
 
-// WriteAuthChallenge writes an AUTHREQD line with base64-encoded challenge.
-func WriteAuthChallenge(w io.Writer, challenge []byte) error {
-	challengeB64 := base64.StdEncoding.EncodeToString(challenge)
-	_, err := io.WriteString(w, fmt.Sprintf("@RSYNCD: AUTHREQD %s\n", challengeB64))
+// WriteAuthChallenge writes an AUTHREQD line carrying challenge verbatim; see [NewAuthChallenge].
+func WriteAuthChallenge(w io.Writer, challenge string) error {
+	_, err := fmt.Fprintf(w, "@RSYNCD: AUTHREQD %s\n", challenge)
 	return err
 }
 
@@ -135,29 +134,28 @@ func WriteAuthOK(w io.Writer) error {
 	return err
 }
 
-// ReadAuthResponse reads the username and base64-encoded digest from the client.
+// ReadAuthResponse reads the username and the digest from the client, whose wire form is unpadded base64.
 func ReadAuthResponse(r io.Reader) (username string, digest []byte, err error) {
 	line, err := readLine(r)
 	if err != nil {
 		return "", nil, err
 	}
 
-	parts := strings.SplitN(line, " ", 2)
-	if len(parts) < 2 {
+	username, encoded, ok := strings.Cut(line, " ")
+	if !ok {
 		return "", nil, fmt.Errorf("invalid auth response format: %s", line)
 	}
 
-	data, err := base64.StdEncoding.DecodeString(parts[1])
+	digest, err = base64.RawStdEncoding.DecodeString(encoded)
 	if err != nil {
 		return "", nil, fmt.Errorf("decode auth digest: %w", err)
 	}
-	return parts[0], data, nil
+	return username, digest, nil
 }
 
-// WriteAuthResponse writes the username and base64-encoded digest to the server.
+// WriteAuthResponse writes the username and digest to the server, the digest as unpadded base64 (upstream compares the text, so padding would be a mismatch).
 func WriteAuthResponse(w io.Writer, username string, digest []byte) error {
-	digestB64 := base64.StdEncoding.EncodeToString(digest)
-	_, err := io.WriteString(w, fmt.Sprintf("%s %s\n", username, digestB64))
+	_, err := fmt.Fprintf(w, "%s %s\n", username, base64.RawStdEncoding.EncodeToString(digest))
 	return err
 }
 
@@ -189,9 +187,7 @@ type Algorithms struct {
 	Compress string // e.g. "zlib" (empty if compression not negotiated)
 }
 
-// DefaultAlgorithms returns the default algorithms for the given protocol
-// version without any wire exchange.  Checksum is "md5" (proto >= 30) or "md4"
-// (proto < 30); compression is always "zlib".  No data is sent or received.
+// DefaultAlgorithms returns the default algorithms for the given protocol version without any wire exchange.  Checksum is "md5" (proto >= 30) or "md4" (proto < 30); compression is always "zlib".  No data is sent or received.
 func DefaultAlgorithms(version int) Algorithms {
 	checksum := "md4"
 	if version >= 30 {
@@ -200,53 +196,35 @@ func DefaultAlgorithms(version int) Algorithms {
 	return Algorithms{Checksum: checksum, Compress: "zlib"}
 }
 
-// NegotiateAlgorithms performs the full vstring exchange for both checksums
-// and compression in a single call.  Both sides send their lists before
-// reading the peer's lists to avoid deadlock.  Each side picks its own
-// most-preferred algorithm that also appears in the peer's list (not the
-// client's first acceptable choice).  When both sides emit their list in
-// table (strongest-first) order, they converge on the strongest mutual
-// choice; a peer that front-loads a weaker name only desyncs itself.
+// NegotiateAlgorithms performs the full vstring exchange for both checksums and compression in a single call.  Both sides send their lists before reading the peer's lists to avoid deadlock.  Each side picks its own most-preferred algorithm that also appears in the peer's list (not the client's first acceptable choice).  When both sides emit their list in table (strongest-first) order, they converge on the strongest mutual choice; a peer that front-loads a weaker name only desyncs itself.
 //
-// myChecksums is always required.  myCompressions is only used when
-// compression is enabled; pass nil to skip compression negotiation.
+// Either list may be nil, for a side which was told its algorithm and so exchanges nothing for it.  myCompressions is only used when compression is enabled.
 func NegotiateAlgorithms(rw io.ReadWriter, myChecksums []string, myCompressions []string) (Algorithms, error) {
 	// send our lists first to avoid deadlock
-	checksumList := strings.Join(myChecksums, " ")
-	if err := WriteVstring(rw, checksumList); err != nil {
-		return Algorithms{}, fmt.Errorf("send checksum list: %w", err)
-	}
-
-	sentCompression := len(myCompressions) > 0
-	if sentCompression {
-		compressionList := strings.Join(myCompressions, " ")
-		if err := WriteVstring(rw, compressionList); err != nil {
-			return Algorithms{}, fmt.Errorf("send compression list: %w", err)
+	mine := [2][]string{myChecksums, myCompressions}
+	for i, name := range [2]string{"checksum", "compression"} {
+		if len(mine[i]) == 0 {
+			continue
+		}
+		if err := WriteVstring(rw, strings.Join(mine[i], " ")); err != nil {
+			return Algorithms{}, fmt.Errorf("send %s list: %w", name, err)
 		}
 	}
 
 	// read peer's lists
-	peerChecksums, err := ReadVstring(rw)
-	if err != nil {
-		return Algorithms{}, fmt.Errorf("read peer checksum list: %w", err)
-	}
-
-	var peerCompressions string
-	if sentCompression {
-		peerCompressions, err = ReadVstring(rw)
-		if err != nil {
-			return Algorithms{}, fmt.Errorf("read peer compression list: %w", err)
+	var picked [2]string
+	for i, name := range [2]string{"checksum", "compression"} {
+		if len(mine[i]) == 0 {
+			continue
 		}
+		theirs, err := ReadVstring(rw)
+		if err != nil {
+			return Algorithms{}, fmt.Errorf("read peer %s list: %w", name, err)
+		}
+		picked[i] = pickOne(mine[i], theirs)
 	}
 
-	// pick our most-preferred algorithm that the peer also supports
-	result := Algorithms{
-		Checksum: pickOne(myChecksums, peerChecksums),
-	}
-	if sentCompression {
-		result.Compress = pickOne(myCompressions, peerCompressions)
-	}
-	return result, nil
+	return Algorithms{Checksum: picked[0], Compress: picked[1]}, nil
 }
 
 // pickOne picks the first algorithm in myAlgos that also appears in peerList.
@@ -274,8 +252,7 @@ func WriteChecksumSeed(w io.Writer, seed int32) error {
 	return WriteInt32(w, seed)
 }
 
-// ParseError checks if line is an @ERROR: response.  Returns nil if not an
-// error line, or an error with the message text otherwise.
+// ParseError checks if line is an @ERROR: response.  Returns nil if not an error line, or an error with the message text otherwise.
 func ParseError(line string) error {
 	msg, ok := strings.CutPrefix(line, "@ERROR: ")
 	if !ok {
@@ -290,9 +267,7 @@ func WriteError(w io.Writer, msg string) error {
 	return err
 }
 
-// ExchangeVersion performs the binary version exchange used by SSH/rsh
-// transport.  Sends our version, reads remote version, returns the
-// negotiated version (lower of the two).
+// ExchangeVersion performs the binary version exchange used by SSH/rsh transport.  Sends our version, reads remote version, returns the negotiated version (lower of the two).
 func ExchangeVersion(rw io.ReadWriter, ourVersion int) (int, error) {
 	if err := WriteInt32(rw, int32(ourVersion)); err != nil {
 		return 0, fmt.Errorf("write version: %w", err)

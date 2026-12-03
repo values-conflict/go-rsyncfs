@@ -1,7 +1,6 @@
 package rsyncfs
 
 import (
-	"errors"
 	"testing"
 	"testing/fstest"
 )
@@ -33,7 +32,7 @@ func TestNewServer(t *testing.T) {
 		if len(s.modules) != 1 {
 			t.Fatalf("expected 1 module, got %d", len(s.modules))
 		}
-		if s.modules["testmod"] != m {
+		if s.module("testmod") != m {
 			t.Error("module not stored correctly")
 		}
 	})
@@ -53,7 +52,7 @@ func TestNewServer(t *testing.T) {
 		for name, want := range map[string]*ServerModule{
 			"alpha": m1, "beta": m2, "gamma": m3,
 		} {
-			if got := s.modules[name]; got != want {
+			if got := s.module(name); got != want {
 				t.Errorf("modules[%q] = %p, want %p", name, got, want)
 			}
 		}
@@ -84,51 +83,16 @@ func TestNewServer(t *testing.T) {
 	})
 }
 
-func TestServerModuleAuthCallback(t *testing.T) {
-	t.Run("nil callback means no auth", func(t *testing.T) {
-		m := &ServerModule{
-			Name: "open",
-			FS:   fstest.MapFS{},
+// TestNewServerRejectsUnusableModules checks that a module name has to survive a line-based request and a tab-separated listing.
+func TestNewServerRejectsUnusableModules(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "a/b", `a\b`, "a\tb", "a\nb", "#list", "@RSYNCD: OK"} {
+		if _, err := NewServer(&ServerModule{Name: name, FS: fstest.MapFS{}}); err == nil {
+			t.Errorf("module name %q accepted", name)
 		}
-		if m.AuthCallback != nil {
-			t.Error("AuthCallback should be nil by default")
-		}
-	})
-
-	t.Run("callback returns valid digest", func(t *testing.T) {
-		expected := []byte("expected-digest-bytes")
-		m := &ServerModule{
-			Name: "secure",
-			FS:   fstest.MapFS{},
-			AuthCallback: func(username string, challenge []byte) ([]byte, error) {
-				if username != "admin" {
-					return nil, errors.New("unknown user")
-				}
-				return expected, nil
-			},
-		}
-		got, err := m.AuthCallback("admin", []byte("challenge"))
-		if err != nil {
-			t.Fatalf("AuthCallback returned error: %v", err)
-		}
-		if string(got) != string(expected) {
-			t.Errorf("got %q, want %q", got, expected)
-		}
-	})
-
-	t.Run("callback rejects bad username", func(t *testing.T) {
-		m := &ServerModule{
-			Name: "secure",
-			FS:   fstest.MapFS{},
-			AuthCallback: func(username string, challenge []byte) ([]byte, error) {
-				return nil, errors.New("auth failed")
-			},
-		}
-		_, err := m.AuthCallback("nobody", nil)
-		if err == nil {
-			t.Fatal("expected error from AuthCallback, got nil")
-		}
-	})
+	}
+	if _, err := NewServer(&ServerModule{Name: "empty"}); err == nil {
+		t.Error("module without a filesystem accepted")
+	}
 }
 
 func TestServerGreetingDefaults(t *testing.T) {

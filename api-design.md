@@ -6,21 +6,42 @@ Exported surface of the final go-rsyncfs library.  Designed from the protocol re
 
 ```
 rsyncfs/                   -- root package: Client, Server, FS integration
-  client.go                -- Client config struct
-  client-connect.go        -- Connect(), OpenRoot(), Session
-  client-open.go           -- Session.Open(), fs.FS implementation
+  client.go                -- Client configuration
+  client-connect.go        -- dialing and the handshake
+  client-open.go           -- the fs.FS methods
+  client-list.go           -- file lists, requests, and the end of a session
+  client-file.go           -- file info, streaming file data, directories
+  client-root.go           -- root mode
   client-send.go           -- push / send-side (future writability)
+  paths.go                 -- confined symbolic link resolution
   server.go                -- Server, ServerModule
+  server-request.go        -- interpretation of the client's arguments
+  server-paths.go          -- requested paths, wildcards, symlink confinement
+  server-flist.go          -- file list construction and sending
   server-handshake.go      -- HandleConnection(), handshake logic
-  server-send.go           -- Daemon sender: file list, data transfer
+  server-send.go           -- Daemon sender: file list, selector loop
+  server-match.go          -- block checksums and delta generation
+  server-stats.go          -- statistics exchange
+  server-stat_*.go         -- ownership and device numbers of the files served
   server-recv.go           -- Daemon receiver: accept pushed files (future)
   pipe.go                  -- BufPipe(), bounded in-memory pipe for in-process wiring / tests
 
 protocol/                  -- low-level wire protocol (independently reusable)
   greet.go                 -- Greeting type, ParseGreeting, Negotiate
+  handshake.go             -- the text and binary handshake primitives
+  module-list.go           -- reading a "#list" answer
+  args.go                  -- argument transmission, compat flags
+  constants.go             -- protocol versions, flags, and other wire constants
+  flist.go                 -- file list entries
+  flist-reader.go          -- reading file lists
+  flist-hardlink.go        -- abbreviated hard link entries
+  flist-writer.go          -- writing file lists
+  selector.go              -- transfer requests
   wireint.go               -- Varint, Varlong, LongInt, compressed NDX
   vstring.go               -- vstring encoding (length-prefixed strings)
+  auth.go                  -- challenges and response hashes
   checksum.go              -- checksum1 (rolling), checksum2 (strong), SumHead
+  md4-legacy.go            -- the MD4 of protocols below 27
   delta.go                 -- delta stream parsing and generation
 
 protocol/mux/              -- multiplexed I/O framing (standalone library)
@@ -49,6 +70,7 @@ const (
     MsgErrorUTF8   uint8 = 8   // UTF-8 conversion error
     MsgRedo        uint8 = 9   // reprocess flist index; payload: int32 LE ndx
     MsgStats       uint8 = 10  // transfer stats; payload: int64 total_read
+    MsgBlockStats  uint8 = 11  // 4 KiB blocks touched; payload: int64 (proto >= 33)
     MsgIOError     uint8 = 22  // I/O error bitmask; payload: int32
     MsgIOTimeout   uint8 = 33  // timeout value; payload: int32 seconds
     MsgNoop        uint8 = 42  // keep-alive (proto 30 only); zero-length
@@ -75,16 +97,14 @@ func NewWriter(w io.Writer) *Writer
 
 // Write accumulates raw bytes for batching into MSG_DATA frames.
 // Matches upstream write_buf() -- caller never sees mux headers.
-// If the buffer is full, it is flushed before more data is written,
-// keeping buffered memory bounded by the configured buffer size.
+// If the buffer is full, it is flushed before more data is written, keeping buffered memory bounded by the configured buffer size.
 func (w *Writer) Write(p []byte) (n int, err error)
 
 // Flush sends accumulated data as MSG_DATA frame(s).
 // No-op if buffer is empty.
 func (w *Writer) Flush() error
 
-// SendMsg sends a non-DATA message.  Flushes pending buffered data first
-// to ensure MSG_DATA frames precede control messages.
+// SendMsg sends a non-DATA message.  Flushes pending buffered data first to ensure MSG_DATA frames precede control messages.
 func (w *Writer) SendMsg(code uint8, payload []byte) error
 
 // SetBufferSize sets the maximum buffer size before auto-flush.
@@ -95,7 +115,7 @@ func (w *Writer) SetBufferSize(size int)
 
 ### Reader
 
-Transparently unwraps MSG_DATA frames via `Read()`.  Control messages use `RecvMsg()`.  Interleaved log-level control frames are routed to the Reader's `LogSink` rather than dropped; `MSG_ERROR_XFER` frames are accumulated and attached to the error when the stream fails.
+Transparently unwraps MSG_DATA frames via `Read()`.  Control frames a peer may send at any moment are absorbed the way upstream absorbs them: log-level frames go to the Reader's `LogSink`, `MSG_ERROR_XFER` frames are accumulated (bounded) and attached to the error when the stream fails, `MSG_IO_ERROR` bits are collected, and `MSG_NOOP` and `MSG_IO_TIMEOUT` are ignored (deadlines are the transport owner's business).
 
 ```go
 // Reader reads multiplexed frames from an io.Reader.
@@ -114,48 +134,44 @@ type Reader struct {
 func NewReader(r io.Reader) *Reader
 
 // Read from the transparent buffer.  Fetches more MSG_DATA frames as needed.
-// Interleaved log-level control frames (the MSG_INFO group) are routed to
-// LogSink (or dropped when it is nil) -- a peer may send them at any point
-// (an rsync daemon emits MSG_ERROR_XFER per transfer error) and they must not
-// interrupt the data stream; MSG_ERROR_XFER frames are accumulated instead.
-// If the stream then fails (EOF / truncation) and diagnostics have accumulated,
-// the error is a *XferError carrying the peer's transfer-error messages.  Any
-// other non-DATA message returns an error (not io.EOF), so the caller can
-// switch to RecvMsg().
+// MsgErrorExit fails the read.  Any other message the stream cannot absorb by itself (such as MsgNoSend) is consumed and returned as an *UnexpectedMsgError, after which reading may continue.  A failure which follows accumulated MSG_ERROR_XFER frames is a *XferError.
 func (r *Reader) Read(p []byte) (n int, err error)
 
 // RecvMsg reads a non-DATA message, skipping any pending MSG_DATA data.
 func (r *Reader) RecvMsg() (code uint8, payload []byte, err error)
 
-// ReadDataChunk reads the next MSG_DATA frame payload as a single chunk,
-// routing any interleaved logging / no-op control frames as Read() does.
-// Useful for bounded reads (file lists) where the caller needs the frame boundary.
+// ReadDataChunk reads the next MSG_DATA frame payload as a single chunk, treating interleaved control frames as Read() does.  Useful for bounded reads where the caller needs the frame boundary.
 func (r *Reader) ReadDataChunk() ([]byte, error)
 
-// XferError is returned by Read and ReadDataChunk when the stream fails after
-// the peer emitted one or more MSG_ERROR_XFER frames.  It carries the peer's
-// transfer-error messages so a bare EOF / truncated-stream error names the
-// daemon's actual diagnostic instead of "unexpected EOF".  Unwrap() returns
-// the underlying read error; the composed message trims each line's wire
-// terminator while Diagnostics() returns the raw payloads.
-type XferError struct{}
+// IOError returns the union of the I/O error bits the peer has reported in MSG_IO_ERROR frames so far, as sent (mask with protocol.IOERRValidMask).
+func (r *Reader) IOError() uint32
+
+// UnexpectedMsgError carries a control message the data stream could not absorb.
+type UnexpectedMsgError struct {
+    Code    uint8
+    Payload []byte
+}
+
+func (e *UnexpectedMsgError) Error() string
+
+// XferError is returned by Read and ReadDataChunk when the stream fails after the peer emitted one or more MSG_ERROR_XFER frames.  It carries the peer's transfer-error messages so a bare EOF / truncated-stream error names the daemon's actual diagnostic instead of "unexpected EOF".  Unwrap() returns the underlying read error; the composed message trims each line's wire terminator while Diagnostics() returns the raw payloads.
+type XferError struct {
+    Err   error
+    Diags []string
+}
 
 func (e *XferError) Error() string
 func (e *XferError) Unwrap() error
 // Diagnostics returns the peer's MSG_ERROR_XFER payloads, in order (raw).
 func (e *XferError) Diagnostics() []string
 
-// XferDiagnostics returns the peer's MSG_ERROR_XFER payloads accumulated so
-// far, in order (nil if none), so a caller can annotate a non-read failure
-// (like a checksum mismatch) with the daemon's actual diagnostic.
+// XferDiagnostics returns the peer's MSG_ERROR_XFER payloads accumulated so far, in order (nil if none), so a caller can annotate a non-read failure (like a checksum mismatch) with the daemon's actual diagnostic.
 func (r *Reader) XferDiagnostics() []string
 
-// WithXferDiags wraps err with the accumulated MSG_ERROR_XFER diagnostics
-// (passing err through unchanged when none have accumulated).
+// WithXferDiags wraps err with the accumulated MSG_ERROR_XFER diagnostics (passing err through unchanged when none have accumulated).
 func (r *Reader) WithXferDiags(err error) error
 
-// ErrPayloadTooLarge is returned by Writer when a single SendMsg payload
-// would not fit in the header's 24-bit length field (max ~16MB per frame).
+// ErrPayloadTooLarge is returned by Writer when a single SendMsg payload would not fit in the header's 24-bit length field (max ~16MB per frame).
 var ErrPayloadTooLarge error
 ```
 
@@ -176,14 +192,27 @@ type Greeting struct {
 func ParseGreeting(line string) (*Greeting, error)
 func (g *Greeting) String() string // "@RSYNCD: V.S d1 d2\n"
 
-// ApplyDefaults fills zero-value fields: Version -> CurrentProtocolVersion,
-// SubProtocol -> 0, Digests -> SupportedDigests().  Idempotent.
+// ApplyDefaults fills zero-value fields: Version -> CurrentProtocolVersion, SubProtocol -> 0, Digests -> SupportedDigests().  Idempotent.
 func (g *Greeting) ApplyDefaults()
 
 // Negotiate picks the best common version and digest between two greetings.
-// Client's greeting must be first argument (digest negotiation follows
-// client preference).  Returns negotiated version, subprotocol, and digest.
+// Client's greeting must be first argument (digest negotiation follows client preference).  A side which sent no digest list gets the historical default: "md5" from proto 30 on, DigestLegacyMD4 below.  Two lists with nothing in common negotiate "", which only matters if authentication is then required.
 func Negotiate(client, server Greeting) (version int, subProtocol byte, digest string, err error)
+```
+
+### Authentication
+
+Challenges are text: the response hashes them exactly as they appear on the wire.
+
+```go
+// DigestLegacyMD4 is the auth digest negotiated below proto 30 when one side sent no digest list: MD4 fed four zero bytes ahead of the data.  It is never listed in a greeting.
+const DigestLegacyMD4 = "md4-legacy"
+
+// NewAuthChallenge returns a fresh random challenge in its wire form.
+func NewAuthChallenge() (string, error)
+
+// AuthHash computes digest(password + challenge) for "md4", "md5", or DigestLegacyMD4.
+func AuthHash(digest, password, challenge string) ([]byte, error)
 ```
 
 ### Wire encodings
@@ -219,11 +248,8 @@ func ReadVstring(r io.Reader) (string, error)
 
 // --- Compressed NDX (protocol >= 30) ---
 
-// NdxState tracks delta-encoding state for compressed NDX.
-// Zero value is valid: prevPositive=-1, prevNegative=1.
+// NdxState tracks delta-encoding state for compressed NDX, for one direction of one connection.  The zero value is ready for use.
 type NdxState struct{}
-
-func NewNdxState() *NdxState
 
 // WriteNdx writes a compressed NDX.  NDX_DONE (-1) is a single byte 0x00.
 func (s *NdxState) WriteNdx(w io.Writer, ndx int32) error
@@ -238,7 +264,7 @@ func (s *NdxState) ReadNdx(r io.Reader) (int32, error)
 const (
     MinProtocolVersion  = 20 // oldest supported
     OldProtocolVersion  = 25 // threshold for "very old" warning
-    CurrentProtocolVersion = 32 // latest
+    CurrentProtocolVersion = 33 // latest
     MaxProtocolVersion  = 40 // forward-compatibility headroom
 )
 ```
@@ -282,6 +308,7 @@ const (
 const (
     XmitTopDir           = 1 << 0
     XmitSameMode         = 1 << 1
+    XmitSameRdevPre28    = 1 << 2 // proto < 28 devices and specials
     XmitExtendedFlags    = 1 << 2 // proto >= 28 (replaces XmitSameRdevPre28)
     XmitNoContentDir     = 1 << 8 // proto 30+ dirs (alias of XmitSameRdevMajor's bit)
     XmitSameUID          = 1 << 3
@@ -352,24 +379,20 @@ type SumHead struct {
 func WriteSumHead(w io.Writer, sh SumHead, version int) error
 func ReadSumHead(r io.Reader, version int) (SumHead, error) // rejects out-of-range values (upstream read_sum_head guards)
 
-// MaxStrongHashLength bounds a peer-supplied s2length (the longest digest
-// this library supports; md4 and md5 are both 16 bytes).
+// MaxStrongHashLength bounds a peer-supplied s2length (the longest digest this library supports; md4 and md5 are both 16 bytes).
 const MaxStrongHashLength = 16
 
-// Checksum1 computes the rsync rolling checksum (Adler-32-inspired).
-// Returns a 4-byte LE result.
+// Checksum1 computes the rsync rolling checksum (Adler-32-inspired) over *signed* bytes, with s1 in the low 16 bits and s2 in the high 16 bits.
 func Checksum1(data []byte) uint32
 
-// Checksum2 computes the strong hash with seed.
-// When seedFix is true (CF_CHKSUM_SEED_FIX), seed is prepended: hash(seed + data).
-// When seedFix is false, seed is appended: hash(data + seed).
-// Returns the first s2Length bytes of the digest.
-func Checksum2(data []byte, digest string, s2Length int, seed int32, seedFix bool) []byte
+// Checksum2 computes the strong block hash with seed, truncated to s2Length.
+// The seed is only mixed in when non-zero.  MD4 appends it, and below proto 27 is upstream's legacy MD4 variant.  MD5 prepends it when seedFix (CF_CHKSUM_SEED_FIX) is set and appends it otherwise.
+func Checksum2(data []byte, digest string, version, s2Length int, seed int32, seedFix bool) []byte
 
-// FileChecksum computes the whole-file transfer checksum the sender appends
-// after each delta.  Below proto 30 it is the seeded streaming MD4,
-// MD4(seed + data) (seed fed into the context before any data); from proto 30
-// on it is the unseeded digest of the data.
+// NewFileHash returns the whole-file transfer checksum the sender appends after each delta, in streaming form.  Below proto 30 it is MD4(seed + data) (the legacy variant below proto 27); from proto 30 on it is the unseeded digest of the data.
+func NewFileHash(digest string, version int, seed int32) (hash.Hash, error)
+
+// FileChecksum is the NewFileHash digest of data, or nil for an unsupported digest.
 func FileChecksum(data []byte, digest string, version int, seed int32) []byte
 
 // SupportedDigests returns the list of checksum algorithms this library supports.
@@ -384,8 +407,7 @@ Two APIs: streaming (hot path during transfer) and batch (testing, batch-mode to
 // --- Single-token streaming ---
 
 // DeltaWriter sends delta tokens one at a time.
-// The generator uses this during hash_search() to emit tokens as they are
-// discovered, avoiding buffering the entire stream.
+// The generator uses this during hash_search() to emit tokens as they are discovered, avoiding buffering the entire stream.
 type DeltaWriter struct{}
 
 func NewDeltaWriter(w io.Writer) *DeltaWriter
@@ -400,15 +422,12 @@ func (w *DeltaWriter) WriteMatch(blockIdx int32) error
 func (w *DeltaWriter) WriteEnd() error
 
 // DeltaReader consumes delta tokens one at a time.
-// The receiver uses this to reconstruct the file without buffering the
-// full token list.
+// The receiver uses this to reconstruct the file without buffering the full token list.
 type DeltaReader struct{}
 
 func NewDeltaReader(r io.Reader) *DeltaReader
 
-// ReadToken returns the next token.  If data is non-nil it's a literal
-// (len(data) > 0); if data is nil and blockIdx >= 0 it's a match reference;
-// if isEnd is true the stream is complete.
+// ReadToken returns the next token.  If data is non-nil it's a literal, only valid until the next call (len(data) > 0); if data is nil and blockIdx >= 0 it's a match reference; if isEnd is true the stream is complete.
 func (r *DeltaReader) ReadToken() (data []byte, blockIdx int32, isEnd bool, err error)
 
 // --- Batch API (convenience) ---
@@ -431,8 +450,7 @@ func WriteDeltaStream(w io.Writer, tokens []DeltaToken) error
 ### File list wire format
 
 ```go
-// MaxPathLen is the longest filename the parser will accept (upstream
-// MAXPATHLEN); a peer-supplied name length past it is an overflow error.
+// MaxPathLen is the longest filename the parser will accept (upstream MAXPATHLEN); a peer-supplied name length past it is an overflow error.
 const MaxPathLen = 4096
 
 // FlistEntry is a parsed file list entry.
@@ -450,7 +468,9 @@ type FlistEntry struct {
     RdevMajor  uint32  // for devices
     RdevMinor  uint32  // for devices
     LinkTarget string  // for symlinks
-    HlinkNdx   int32   // hard link target index (proto >= 30)
+    Hlinked    bool    // proto >= 30: a member of a hard link group
+    HlinkNdx   int32   // proto >= 30: the index of the group's first entry in the list
+
     Nlink      int64   // link count (proto < 30 hard link presence)
     Dev        int64   // proto < 30 hard link device (transmitted as-is)
     Ino        int64   // proto < 30 hard link inode
@@ -464,38 +484,38 @@ type FlistEntry struct {
 type FlistReader struct{}
 
 func NewFlistReader(r io.Reader, version int, varintFlistFlags bool) *FlistReader
-func (r *FlistReader) ReadEntry() (*FlistEntry, error) // returns io.EOF at end-of-list
+func (r *FlistReader) ReadEntry() (*FlistEntry, error) // io.EOF only after the end-of-list marker; truncation wraps io.ErrUnexpectedEOF
+func (r *FlistReader) IOError() int                    // IOERR* bits from the end-of-list marker
 
-// The Set* methods mirror the preserve/feature flags the sender saw in the
-// client args; they must be set before ReadEntry so the reader knows which
-// conditional fields to expect.
+// The Set* methods mirror the preserve/feature flags the sender saw in the client args; they must be set before ReadEntry so the reader knows which conditional fields to expect.
 func (r *FlistReader) SetAtimes(enabled bool)
-func (r *FlistReader) SetCrtimes(enabled bool)
 func (r *FlistReader) SetPreserveUID(enabled bool)
 func (r *FlistReader) SetPreserveGID(enabled bool)
 func (r *FlistReader) SetPreserveDevices(enabled bool)
+func (r *FlistReader) SetPreserveSpecials(enabled bool) // rdev fields of FIFOs and sockets, proto < 31
 func (r *FlistReader) SetPreserveLinks(enabled bool)
 func (r *FlistReader) SetPreserveHardlinks(enabled bool)
 func (r *FlistReader) SetAlwaysChecksum(enabled bool)
-func (r *FlistReader) SetIncRecurse(enabled bool)
+func (r *FlistReader) SetIncRecurse(enabled bool) // number the list from 1, as the first of an incremental recursion
 
 // FlistWriter writes file list entries to a writer.
 type FlistWriter struct{}
 
 func NewFlistWriter(w io.Writer, version int, varintFlistFlags bool) *FlistWriter
-func (w *FlistWriter) WriteEntry(e *FlistEntry) error
+func (w *FlistWriter) WriteEntry(e *FlistEntry) error // writes hard link groups only below proto 30
 func (w *FlistWriter) SetAtimes(enabled bool)
-func (w *FlistWriter) SetCrtimes(enabled bool)
 func (w *FlistWriter) SetPreserveUID(enabled bool)
 func (w *FlistWriter) SetPreserveGID(enabled bool)
 func (w *FlistWriter) SetPreserveDevices(enabled bool)
+func (w *FlistWriter) SetPreserveSpecials(enabled bool) // rdev fields of FIFOs and sockets, proto < 31
+func (w *FlistWriter) SetSafeFlist(enabled bool)        // CF_SAFE_FLIST negotiated
 func (w *FlistWriter) SetPreserveLinks(enabled bool)
 func (w *FlistWriter) SetPreserveHardlinks(enabled bool)
 func (w *FlistWriter) SetAlwaysChecksum(enabled bool)
 func (w *FlistWriter) SetID0Names(enabled bool)
 func (w *FlistWriter) WriteIDLists() error          // uid list then gid list, after the end marker
 func (w *FlistWriter) WriteIOErrorTrailer(ioError int) error
-func (w *FlistWriter) WriteEndMarker() error // xflags=0 (+ io_error on modern protocols)
+func (w *FlistWriter) WriteEndMarker(ioError int) error // carries io_error where the protocol's marker can
 ```
 
 ### Selector wire format
@@ -521,29 +541,20 @@ func ReadSelector(r io.Reader, ndx *NdxState, version int) (*Selector, error)
 func WriteSelector(w io.Writer, ndx *NdxState, version int, sel *Selector) error
 ```
 
-### Argument parsing
+### Argument transmission
 
 ```go
-// ReadArgs reads null-terminated (proto >= 30) or newline-terminated (proto < 30)
-// rsync command-line arguments.  Terminated by double delimiter.
+// ReadArgs reads null-terminated (proto >= 30) or newline-terminated (proto < 30) rsync command-line arguments.  Terminated by double delimiter.  Both the number and length of arguments are bounded.
 func ReadArgs(r io.Reader, version int) ([]string, error)
 
 // WriteArgs writes arguments in the appropriate format for the protocol version.
 func WriteArgs(w io.Writer, args []string, version int) error
 
-// ExtractClientInfo extracts the client_info feature flags from the -e argument
-// in the argument list.  Returns "" if no -e argument is found.
-func ExtractClientInfo(args []string) string
-
-// ExtractPreserveFlags checks the combined short-option argument for 'o'
-// (owner), 'g' (group), and 'H' (hard links) -- the client's preserve
-// settings that the daemon applies to its file list.
-func ExtractPreserveFlags(args []string) (preserveUID, preserveGID, preserveHlinks bool)
-
-// ResolveCompatFlags builds the server's compat flags based on its capabilities
-// and the client's advertised feature flags from clientInfo.
+// ResolveCompatFlags builds the server's compat flags based on its capabilities and the client's advertised feature flags from clientInfo.
 func ResolveCompatFlags(serverCaps int, clientInfo string) int
 ```
+
+Interpreting the arguments is the server's policy, and lives in the root package.
 
 ### Handshake primitives
 
@@ -559,33 +570,33 @@ func WriteGreeting(w io.Writer, g Greeting) error
 // ReadModuleRequest reads the module name (#list or actual module).
 func ReadModuleRequest(r io.Reader) (string, error)
 
-// WriteModuleRequest writes the module name (#list or actual module) as a
-// newline-terminated line.
+// WriteModuleRequest writes the module name (#list or actual module) as a newline-terminated line.
 func WriteModuleRequest(w io.Writer, moduleName string) error
 
-// WriteModuleList writes the tab-separated module listing (%-15s\t%s per
-// module).  The @RSYNCD: EXIT terminator follows for proto >= 25 only; below
-// 25 the connection close is the terminator.
+// WriteModuleList writes the tab-separated module listing (%-15s\t%s per module).  The @RSYNCD: EXIT terminator follows for proto >= 25 only; below 25 the connection close is the terminator.
 func WriteModuleList(w io.Writer, modules []ModuleInfo, version int) error
+
+// ReadModuleList reads the daemon's answer to "#list", skipping lines which are not tab-separated (a message of the day).
+func ReadModuleList(r io.Reader, version int) ([]ModuleInfo, error)
 
 type ModuleInfo struct {
     Name    string
     Comment string
 }
 
-// ReadAuthChallenge reads an AUTHREQD line and returns the base64-decoded challenge.
-func ReadAuthChallenge(r io.Reader) ([]byte, error) // returns nil, nil if no auth required
+// ReadAuthChallenge reads lines up to the daemon's answer to a module request, returning the challenge text, or "" for @RSYNCD: OK.
+func ReadAuthChallenge(r io.Reader) (string, error)
 
-// WriteAuthChallenge writes an AUTHREQD line with base64-encoded challenge.
-func WriteAuthChallenge(w io.Writer, challenge []byte) error
+// WriteAuthChallenge writes an AUTHREQD line carrying challenge verbatim.
+func WriteAuthChallenge(w io.Writer, challenge string) error
 
 // WriteAuthOK writes the @RSYNCD: OK response.
 func WriteAuthOK(w io.Writer) error
 
-// ReadAuthResponse reads the username and base64-encoded digest from the client.
+// ReadAuthResponse reads the username and digest (unpadded base64 on the wire) from the client.
 func ReadAuthResponse(r io.Reader) (username string, digest []byte, err error)
 
-// WriteAuthResponse writes the username and base64-encoded digest to the server.
+// WriteAuthResponse writes the username and digest to the server.
 func WriteAuthResponse(w io.Writer, username string, digest []byte) error
 
 // ReadCompatFlags reads the compat flags varint from the server (proto >= 30).
@@ -602,13 +613,10 @@ type Algorithms struct {
     Compress string // e.g. "zlib" (empty if compression not negotiated)
 }
 
-// DefaultAlgorithms returns the default algorithms for the given protocol
-// version without any wire exchange.  Checksum is "md5" (proto >= 30) or "md4"
-// (proto < 30); compression is always "zlib".  No data is sent or received.
+// DefaultAlgorithms returns the default algorithms for the given protocol version without any wire exchange.  Checksum is "md5" (proto >= 30) or "md4" (proto < 30); compression is always "zlib".  No data is sent or received.
 // Use this when CF_VARINT_FLIST_FLAGS is not set.
 //
-// Use together with NegotiateAlgorithms to handle both negotiated and
-// non-negotiated paths:
+// Use together with NegotiateAlgorithms to handle both negotiated and non-negotiated paths:
 //
 //	var algos protocol.Algorithms
 //	if compatFlags&protocol.CompatVarintFlistFlags != 0 {
@@ -618,19 +626,11 @@ type Algorithms struct {
 //	}
 func DefaultAlgorithms(version int) Algorithms
 
-// NegotiateAlgorithms performs the full vstring exchange for both checksums
-// and compression in a single call.  Both sides send their lists before
-// reading the peer's lists to avoid deadlock.  Each side picks its own
-// most-preferred algorithm that also appears in the peer's list (not the
-// client's first acceptable choice).  When both sides emit their list in
-// table (strongest-first) order, they converge on the strongest mutual
-// choice; a peer that front-loads a weaker name only desyncs itself.
+// NegotiateAlgorithms performs the full vstring exchange for both checksums and compression in a single call.  Both sides send their lists before reading the peer's lists to avoid deadlock.  Each side picks its own most-preferred algorithm that also appears in the peer's list (not the client's first acceptable choice).  When both sides emit their list in table (strongest-first) order, they converge on the strongest mutual choice; a peer that front-loads a weaker name only desyncs itself.
 //
-// myChecksums is always required.  myCompressions is only used when
-// compression is enabled; pass nil to skip compression negotiation.
+// Either list may be nil, for a side which was told its algorithm and so exchanges nothing for it.  myCompressions is only used when compression is enabled.
 //
-// This function is only called when CF_VARINT_FLIST_FLAGS is set.  When the
-// flag is not set, use DefaultAlgorithms instead (no wire data exchanged).
+// This function is only called when CF_VARINT_FLIST_FLAGS is set.  When the flag is not set, use DefaultAlgorithms instead (no wire data exchanged).
 func NegotiateAlgorithms(rw io.ReadWriter, myChecksums []string, myCompressions []string) (Algorithms, error)
 
 // ReadChecksumSeed reads the 4-byte LE checksum seed.
@@ -639,8 +639,7 @@ func ReadChecksumSeed(r io.Reader) (int32, error)
 // WriteChecksumSeed writes the 4-byte LE checksum seed.
 func WriteChecksumSeed(w io.Writer, seed int32) error
 
-// ParseError checks if line is an @ERROR: response.  Returns nil if not an
-// error line, or an error with the message text otherwise.
+// ParseError checks if line is an @ERROR: response.  Returns nil if not an error line, or an error with the message text otherwise.
 // Callers invoke preemptively at any protocol point where an error is possible.
 //
 // Usage:
@@ -696,32 +695,48 @@ type Server struct {
     LogSink func(code uint8, text string)
 }
 
+// NewServer lists modules to clients in the order given.  A module needs a filesystem and a unique name which is a single path element.
 func NewServer(mods ...*ServerModule) (*Server, error)
 
 // ServerModule wraps a backing filesystem with rsync module configuration.
 type ServerModule struct {
-    Name     string  // module name
-    Comment  string  // displayed in #list
-    FS       fs.FS   // backing filesystem
-    ReadOnly bool    // true = reject push operations
+    Name    string // module name
+    Comment string // displayed in #list
 
-    // AuthCallback verifies a username+challenge response for this module.
-    // Returns the expected raw digest bytes, or an error to reject.
-    // Nil means no authentication required for this module.
-    // Matches rsync's per-module secrets file model.
-    AuthCallback func(username string, challenge []byte) ([]byte, error)
+    // FS is the filesystem served.  Paths chosen by clients are confined to
+    // it, including through its symbolic links, but an implementation such as
+    // os.DirFS does not defend against a link being swapped in while a
+    // request is running; prefer the filesystem of an os.Root.
+    FS fs.FS
+
+    // ReadOnly records that pushes are to be refused as such.  Writing is not
+    // supported yet, so they are refused either way.
+    ReadOnly bool
+
+    // AuthCallback authenticates a user for this module (matching rsync's
+    // per-module secrets file model).  It returns the raw response expected
+    // from username for the given challenge under the named digest, or an
+    // error to reject; PasswordAuth computes the expected response from a
+    // password.  Nil means no authentication is required for this module.
+    AuthCallback func(username, digest, challenge string) ([]byte, error)
 }
 
 // HandleConnection runs the full rsync daemon protocol on a single connection.
 // The rw is the underlying transport (TCP socket, pipe, etc).
-// Returns when the connection is complete or an error occurs.
-//
-// Handles: greeting exchange, module selection (#list or named module),
-// authentication, argument parsing, compat flags, checksum negotiation,
-// file list transfer, selector loop, data transfer, stats exchange, final
-// goodbye.
+// Returns when the connection is complete or an error occurs.  A request for something unsupported is refused with a message naming it, and that refusal is also returned.
 func (s *Server) HandleConnection(rw io.ReadWriter) error
 ```
+
+**What a client may ask for.**  The client's arguments decide which fields and phases exist on the wire, so the server works from an allowlist: anything it does not understand is refused by name rather than ignored.
+
+- paths: files, directories (with or without a trailing slash), several sources, wildcards, escaped and protected (`-s`) arguments; a missing path is reported and the rest are served
+- listing: `-r`, `-d`, neither, and `--list-only`
+- metadata: `-l`, `-o`, `-g`, `-D`, `--specials`, `-H` (hard link relationships are not reported from proto 30 on), `--numeric-ids`
+- transfer: `-n`, `--inplace`, `--checksum-seed`, `--ignore-missing-args`, `--ignore-errors`, and delete statistics
+- options which only affect the client's own side, output, or pacing (`--delete` and friends, `--partial`, `--timeout`, `--bwlimit`, etc)
+- refused: pushes, compression (`-z`), `-c`, `--checksum-choice`, filter rules (other than the `- /*/*` with which old clients list a single level), `-R`, `-L`, `-x`, `-A`, `-X`, atimes and crtimes, `--append`, `--files-from`, and anything else not listed above
+
+Only regular files, directories, and symbolic links are served; other files are skipped with a message.  A file or directory which cannot be read is reported to the client, which sees the same I/O error bits an upstream daemon would send, and the transfer carries on.
 
 **Design notes for Server:**
 
@@ -729,17 +744,17 @@ func (s *Server) HandleConnection(rw io.ReadWriter) error
 - `HandleConnection` is the single entry point -- one call per connection.  The Server itself is stateless and reusable.
 - `Server.Greeting` and `ServerModule.AuthCallback` are direct fields, not passed per-call.  This prevents per-connection config mutation and keeps the API surface minimal -- there's no `HandleOptions` struct to wire up on every call.
 - Auth is per-module (via `ServerModule.AuthCallback`), matching rsync's per-module secrets file model.
+- Symbolic links among a requested path's directories (and a final one asked for with a trailing slash) are resolved by the server itself, refusing absolute targets and any which climb out of the module.
 - The server's output is multiplexed on every supported protocol version (started in the handshake for proto < 23, in the transfer phase for proto 23 and up); its input (filter list, selectors) is multiplexed for proto >= 30 and raw below.  This I/O mode split is internal to `HandleConnection`.
 - Peer logging control frames interleaved on the multiplexed input (the MSG_INFO group, see [protocol/mux]) are routed to `Server.LogSink` (or dropped when it is nil); `MSG_ERROR_XFER` frames are accumulated and attached to the transfer error instead, so a truncated stream names the peer's actual diagnostic.  Either way a mid-protocol log frame does not interrupt the data stream.
 
 ### Client
 
 ```go
-// Client configures a connection to an rsync daemon module.
-// Construct directly with &Client{...}; zero-value fields use sensible defaults.
+// Client is an rsync daemon seen as a filesystem.  It is configuration only: every operation dials its own connection (the protocol is one batch session per connection), so a Client is safe for concurrent use.
 type Client struct {
     // Module is the rsync module name.  Empty string enables root mode
-    // (modules as top-level directories, each operation gets its own connection).
+    // (modules as top-level directories).
     Module string
 
     // Greeting is sent to the server during the greeting exchange.
@@ -750,48 +765,75 @@ type Client struct {
     // Empty string means anonymous access.
     AuthUser string
 
-    // AuthResponse computes the auth response hash given the digest
-    // algorithm and the server's challenge.  Returns raw hash bytes
-    // (base64 encoding is handled by the library).
+    // AuthResponse computes the auth response hash given the negotiated
+    // digest algorithm and the server's challenge (the text as sent).
+    // Returns raw hash bytes (base64 encoding is handled by the library).
     // Nil means anonymous access.  Use PasswordAuth for standard flow.
-    AuthResponse func(digest string, challenge []byte) ([]byte, error)
+    AuthResponse func(digest, challenge string) ([]byte, error)
 
     // LogSink, if set, receives every log-level control frame the daemon
     // emits except MSG_ERROR_XFER -- those are accumulated and attached to
-    // the transfer error instead, so a truncated stream names the daemon's
-    // actual diagnostic.  Used for observability only; it does not affect
-    // the transfer outcome.  The code is a protocol/mux message code
-    // (MsgInfo, MsgError, MsgWarning, the sibling log codes); MsgNoop is not
-    // delivered.  The text is the wire payload verbatim (typically already
-    // newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
-    // than a `*ln` variant.
+    // the error of the operation instead.  It may be called concurrently when
+    // the Client is used concurrently.
     LogSink func(code uint8, text string)
 
-    // ConnectFunc creates a new connection to the rsync server.
-    // The moduleName argument is the target module, or "" for #list.
-    // Required for root mode.  Also used by Connect(nil).
-    //
-    // In root mode, each FS operation (listing modules, opening a
-    // module) gets its own connection -- the server closes the
-    // connection after #list, so a single persistent connection is
-    // not possible.
-    //
-    // When used with [Client.Connect] and a nil io.ReadWriter,
-    // ConnectFunc is called with the configured Module name to create
-    // the connection.
-    ConnectFunc func(moduleName string) (io.ReadWriter, error)
+    // Dial opens a connection to the daemon for one operation.  The module
+    // argument is the target module, or "" for a module listing.  The Client
+    // closes the connection when the operation is over.
+    Dial func(module string) (io.ReadWriteCloser, error)
 }
 
-// PasswordAuth returns an AuthResponse function for the standard
-// password+challenge digest flow: digest(password + challenge).
-func PasswordAuth(password string) func(digest string, challenge []byte) ([]byte, error)
+var (
+    _ fs.FS         = (*Client)(nil)
+    _ fs.ReadDirFS  = (*Client)(nil)
+    _ fs.StatFS     = (*Client)(nil)
+    _ fs.ReadLinkFS = (*Client)(nil)
+)
+
+// Open opens the named file or directory, following symbolic links.
+func (c *Client) Open(name string) (fs.File, error)
+
+// Stat describes the named entry, following symbolic links.
+func (c *Client) Stat(name string) (fs.FileInfo, error)
+
+// ReadDir lists the named directory, sorted by name.
+func (c *Client) ReadDir(name string) ([]fs.DirEntry, error)
+
+// Lstat describes the named entry without following a final symbolic link.
+func (c *Client) Lstat(name string) (fs.FileInfo, error)
+
+// ReadLink returns the target of the named symbolic link.
+func (c *Client) ReadLink(name string) (string, error)
+
+// PasswordAuth returns an AuthResponse function for the standard digest flow: digest(password + challenge).  A ServerModule.AuthCallback can use it to compute the response it expects.
+func PasswordAuth(password string) func(digest, challenge string) ([]byte, error)
+
+// ErrIncompleteList reports that the daemon hit I/O errors while building a file list.  ReadDir returns it along with the entries which were listed, and a name which cannot be found carries it in addition to fs.ErrNotExist.
+var ErrIncompleteList error
+
+// BufPipe returns two connected, in-memory io.ReadWriteCloser ends, each backed by a bounded 32KB buffer.  Unlike net.Pipe or io.Pipe (zero capacity: a write blocks until the peer reads), each direction buffers, so the rsync handshake -- which has both sides write before reading -- completes in-process.  Use for wiring Client to Server without a network.
+func BufPipe() (a, b io.ReadWriteCloser)
 ```
+
+**Each operation asks for only what it needs.**
+
+| operation | asked of the daemon |
+|-----------|---------------------|
+| `Lstat`, `Stat` | the one entry, without recursion |
+| `ReadDir` | one directory's contents, without recursion |
+| `Open` of a directory | the one entry; the contents are listed on the first `ReadDir` |
+| `Open` of a regular file | the one entry, then its data on the same connection |
 
 **Design notes for Client:**
 
-- `Client` is a plain config struct -- no constructor, no hidden state.  Value semantics.
-- Zero-value fields get defaults lazily during `Connect()` or `OpenRoot()`.
-- `ConnectFunc` is the transport abstraction: the caller provides TCP dialing, SSH session creation, etc.
+- `Client` is a plain config struct -- no constructor, no hidden state.  Zero-value fields get defaults lazily.
+- `Dial` is the transport abstraction: the caller provides TCP dialing, SSH session creation, etc.  A caller with a single ready-made stream returns it from `Dial` once.
+- Names are escaped so that the daemon never treats them as patterns, and an entry which was not asked for is a protocol error, as is any name which `fs.ValidPath` rejects.
+- Symbolic links: the daemon resolves links among a name's directories; the Client follows a final one itself for `Open` and `Stat`, refusing absolute targets and any which leave the module, up to 40 deep.
+- File data streams: `Read` pulls from the connection as the caller consumes it, with no buffering of whole files and no goroutines.  The protocol's checksum covers the whole file, so it can only be verified at the end: a mismatch is returned by `Read` in place of `io.EOF`, and data already read must then be discarded.  `Close` before the end just hangs up.
+- Every error from an `fs.FS` method is an `*fs.PathError`.
+- `FileInfo.Sys()` returns the entry's `*protocol.FlistEntry`, which carries what `io/fs` has no room for (ownership, device numbers, etc).
+- `io.ReaderAt` is intentionally **not** implemented: the protocol has no random access, and supporting it would mean caching, which belongs in the caller.
 
 ### Root mode: module comment representation
 
@@ -800,76 +842,7 @@ In root mode (`Module == ""`), modules are presented as top-level directories.  
 - `<module>` -- the canonical directory (the actual module, `Open` target)
 - `.<module>\t<comment>` -- a **symlink** pointing to `<module>` (hidden by default, preserves `#list` tab-separated format, visible in `ls -la`, sorts predictably)
 
-This keeps `ReadDir` → `Open` isomorphic: the symlink name is openable (follows to the module directory), and the canonical module name is always the direct `Open` target.
-
-### Session
-
-```go
-// Session holds an active connection to an rsync daemon, ready for FS operations.
-// In root mode, Session is a config holder (no live connection) --
-// each FS operation creates its own connection via ConnectFunc.
-//
-// A regular file open is a complete, self-contained rsync transfer: the
-// connection's file list is read, one selector is sent, the data is pulled
-// and verified, and the session is torn down (phase exchange, stats, final
-// goodbye).  The rsync protocol is a single batch session per connection, so
-// the connection is consumed by the end of every Open; the next Open
-// establishes a fresh one via Client.ConnectFunc.  (A Connect(rw) session
-// without a ConnectFunc supports exactly one Open.)
-//
-// Session is not safe for concurrent use.  The rsync protocol is sequential:
-// selectors are sent one-at-a-time through a single-phase loop, and the
-// compressed NDX encoder maintains shared delta state.  The mux framing layer
-// allows the daemon to interleave control messages with data, but does not
-// provide request/response correlation or concurrent transfer support.
-//
-// For concurrent access (e.g., FUSE): the per-operation connection model is
-// built in -- use one Session per client thread (each backed by its own
-// ConnectFunc), and cache transferred file data on the caller's side so
-// repeated opens don't re-pull.
-type Session struct{}
-
-var _ fs.FS = (*Session)(nil)
-
-// Connect runs the full handshake and returns an active session.
-// If rw is nil and Client.ConnectFunc is set, ConnectFunc creates the connection.
-// For root mode (Module == ""), use OpenRoot instead.
-func (c Client) Connect(rw io.ReadWriter) (*Session, error)
-
-// OpenRoot returns a Session for root mode (modules as top-level directories).
-// Does not establish a live connection -- each FS operation gets its own.
-// Requires Client.ConnectFunc to be set.
-func (c Client) OpenRoot() (*Session, error)
-
-// Open implements fs.FS.  Opens the named file or directory within the module.
-// For directories, returns a file implementing ReadDirFile.
-// For regular files, runs the full rsync data transfer protocol (the
-// connection is consumed and the next Open reconnects via ConnectFunc).
-// Session also implements fs.ReadLinkFS (Lstat/ReadLink below).
-func (s *Session) Open(name string) (fs.File, error)
-
-// Lstat implements fs.ReadLinkFS: returns the entry's FileInfo without
-// following symlinks (a full file-list operation).
-func (s *Session) Lstat(name string) (fs.FileInfo, error)
-
-// ReadLink implements fs.ReadLinkFS: returns the symlink's target (a full
-// file-list operation).
-func (s *Session) ReadLink(name string) (string, error)
-
-// BufPipe returns two connected, in-memory io.ReadWriteCloser ends, each
-// backed by a bounded 32KB buffer.  Unlike net.Pipe or io.Pipe (zero
-// capacity: a write blocks until the peer reads), each direction buffers,
-// so the rsync handshake -- which has both sides write before reading --
-// completes in-process.  Use for wiring Client to Server without a network.
-func BufPipe() (a, b io.ReadWriteCloser)
-```
-
-**Design notes for Session:**
-
-- `Session` implements `fs.FS` and `fs.ReadLinkFS` (not `Client`).  The `Client` is immutable config; `Session` holds the live connection state.
-- Every `Open` is a self-contained session: it reads the file list, serves the entry (directory entries, symlink target, or a full file transfer with checksum verification), and then runs the phase exchange, stats, and final goodbye on the way out.  The connection is consumed, and the next operation re-handshakes via `ConnectFunc`.
-- In root mode, `Session` holds no connection -- it delegates to `ConnectFunc` per operation (a fresh `#list` connection for the root, a fresh module connection per module open).
-- `io.ReaderAt` is intentionally **not** implemented on files returned by `Open`.  The rsync protocol has no random-access primitive -- a selector triggers a full sequential transfer.  Supporting `ReadAt` would require buffering the entire file in memory or on disk, which is a caching concern that belongs in the caller's cache layer, not the protocol library.
+`Lstat` and `ReadLink` report the symlink as such and `Open` follows it, which keeps `ReadDir` → `Open` isomorphic.  A comment holding a "/" or NUL cannot be part of a name, so such a module gets no comment entry.  A listing line is taken for a module only if it is tab-separated with a usable name, since a daemon's message of the day arrives ahead of the listing in the same form.  A name under a module which does not exist is `fs.ErrNotExist`.
 
 ### Future: writability (push operations)
 
@@ -878,8 +851,8 @@ When bidirectional transfers are implemented, the Client gains push capability:
 ```go
 // Send sends the source FS to the remote module.
 // Each file in src is transferred to the server using the rsync push protocol.
-// The rw is the underlying connection.  If nil, Client.ConnectFunc is used.
-func (c Client) Send(rw io.ReadWriter, src fs.FS) error
+// The connection comes from Client.Dial.
+func (c *Client) Send(src fs.FS) error
 ```
 
 And the Server gains a receive callback:
@@ -906,14 +879,13 @@ The root `rsyncfs/` package composes `protocol/` primitives into the full handsh
 4. protocol.Negotiate(clientGreeting, s.Greeting) -> version, subProto, digest
 5. protocol.ReadModuleRequest(rw) -> moduleName (#list or actual)
    if #list: protocol.WriteModuleList(rw, modules, version); return
-6. if module.AuthCallback != nil: protocol.WriteAuthChallenge(rw, challenge)
+6. if module.AuthCallback != nil: protocol.WriteAuthChallenge(rw, protocol.NewAuthChallenge())
                                   protocol.ReadAuthResponse(rw) -> username, responseHash
-                                  verify via module.AuthCallback
+                                  compare against module.AuthCallback(username, digest, challenge)
                                   protocol.WriteAuthOK(rw)
    else: protocol.WriteAuthOK(rw)
-7. protocol.ReadArgs(rw, version) -> args
-8. if version >= 30: clientInfo = protocol.ExtractClientInfo(args)
-                     compatFlags = protocol.ResolveCompatFlags(caps, clientInfo)
+7. protocol.ReadArgs(rw, version) -> args (a second list for protected arguments)
+8. if version >= 30: compatFlags = protocol.ResolveCompatFlags(caps, clientInfo)
                      protocol.WriteCompatFlags(rw, compatFlags, version)
 9. if CF_VARINT_FLIST_FLAGS: protocol.NegotiateAlgorithms(rw, checksums, compressions)
    else: protocol.DefaultAlgorithms(version)
@@ -922,69 +894,42 @@ The root `rsyncfs/` package composes `protocol/` primitives into the full handsh
     protocol.WriteChecksumSeed(muxWriter-or-rw, seed)
 11. <- switch to multiplexed I/O: daemon->client channel always;
       client->daemon channel for proto >= 30 (mux reader)
-12. sendFileList(muxWriter, module.FS, ".", version, varintFlags)
-13. <- phase exchange + selector loop
+12. refuse pushes; read the filter list; refuse unsupported options and filter
+    rules (MSG_ERROR_XFER, then MSG_ERROR_EXIT from proto 31)
+13. build the file list for the requested paths, and send it with its id lists
+    and I/O errors; an empty list ends the connection here
+14. <- phase exchange + selector loop
     for each phase:
         read selectors via muxReader (proto >= 30) or raw connection (proto < 30)
-        for each selector with ItemTransfer:
+        for each selector with ItemTransfer (outside a dry run):
             read the generator's sum struct (sum head + block checksums)
             echo selector + sum head via muxWriter
             sendFile(muxWriter, file, version, seed)  -- delta stream + whole-file checksum
+            (a file which cannot be read gets MSG_ERROR_XFER and MSG_NO_SEND instead)
         read NDX_DONE the same way
         echo NDX_DONE via muxWriter
-14. <- stats exchange (daemon -> client: 3 longints/varlong30 always, 5 from proto 29)
-15. <- final goodbye exchange (generator NDX_DONE; echo + second NDX_DONE from proto 31)
+15. <- stats exchange (daemon -> client: 3 longints/varlong30 always, 5 from proto 29)
+16. <- final goodbye exchange from proto 24 (generator NDX_DONE; echo + second
+    NDX_DONE from proto 31), answering any delete statistics
 ```
 
-And for `Client.Connect` + `Session.Open`:
+And for one `Client` operation:
 
 ```
-Connect():
-1. clientGreeting.ApplyDefaults()
-2. protocol.WriteGreeting(rw, clientGreeting)
-3. protocol.ReadGreeting(rw)  -> serverGreeting
-4. protocol.Negotiate(clientGreeting, serverGreeting) -> version, subProto, digest
-5. send module name as text line
-6. read server response: AUTHREQD, OK, or ERROR (skip interleaved MOTD lines)
-7. if AUTHREQD: compute auth response, protocol.WriteAuthResponse(rw, user, hash)
-8. protocol.WriteArgs(rw, args, version)  -- --server --sender <flags> . <module>/
-9. if version >= 30: protocol.ReadCompatFlags(rw, version) -> compatFlags
-10. if CF_VARINT_FLIST_FLAGS: protocol.NegotiateAlgorithms(rw, checksums, compressions)
-    else: protocol.DefaultAlgorithms(version)
-11. if version < 23: start mux reader (the daemon's output mux is already on,
-                      so the seed arrives in an MSG_DATA frame)
-    protocol.ReadChecksumSeed(muxReader-or-rw) -> seed
-    if version >= 30: start mux writer (client output is raw below)
-12. <- wrap input with flush-before-read (flush the mux writer before each
-      mux read, mirroring upstream's flush-while-waiting iobuf)
-13. protocol.WriteInt32(out, 0) -- empty filter list (raw for proto < 30,
-                      MSG_DATA-framed for proto >= 30)
-14. return Session
-
-Session.Open(name):
-1. acquireLive() -- the live connection, or a fresh one via ConnectFunc
-   (the previous operation consumed it)
-2. readFileList() -- read from muxReader, parse with protocol.FlistReader,
-   consume the uid/gid id lists (+ proto < 30 int32 io_error trailer); the
-   entry's NDX is its position in the daemon's f_name_cmp sort order
-3. find target entry by name
-4. if directory: return directory entries from file list
-   if symlink: return the entry carrying its target (fs.ReadLinkFS)
-5. if regular file:
-   a. writeSelector(ndx, ItemTransfer|ItemMissingData) via out (mux for
-      proto >= 30, raw below), then a null sum head (count 0: no local copy,
-      so the whole file comes back as literals)
-   b. read the echoed selector from muxReader (separate NDX state from the
-      one that sent it)
-   c. read the daemon's sum_head from muxReader
-   d. read the delta stream from muxReader (literal chunks; match tokens
-      only when block checksums were supplied)
-   e. read the whole-file checksum from muxReader (verify)
-   f. return the file with data
-6. finishSession() -- the NDX_DONE phase exchange (one write+echo per phase
-   boundary, compressed NDX from proto 30 / int32 below), the stats
-   (client <- daemon), and the final goodbye (proto 31: echo + second
-   NDX_DONE); the connection is then closed and the next Open reconnects
+1. Dial(module)
+2. greeting exchange: WriteGreeting, ReadGreeting, Negotiate
+3. send module name; read the response: AUTHREQD (answer it), OK, or @ERROR
+4. protocol.WriteArgs -- --server --sender <flags> . <module>/<path>
+5. if version >= 30: protocol.ReadCompatFlags
+6. if CF_VARINT_FLIST_FLAGS: protocol.NegotiateAlgorithms
+   else: protocol.DefaultAlgorithms(version)
+7. start the mux reader (before the seed below proto 23, after it otherwise);
+   protocol.ReadChecksumSeed; start the mux writer from proto 30
+8. send an empty filter list
+9. read the file list, id lists, and I/O errors; reject unrequested names
+10. for file data: send a selector and a null sum head, read the echo (or learn
+    the file was not sent), then stream the delta and verify the file checksum
+11. phase exchange, stats, final goodbye; close
 ```
 
 ## Key design decisions
@@ -993,9 +938,9 @@ Session.Open(name):
 
 The wire protocol details (varint encoding, compressed NDX, checksum algorithms, mux framing) are genuinely reusable.  A batch-mode rsync client, a protocol analyzer, or an rsync-over-gRPC shim can import `protocol/` without pulling in the `io/fs.FS` machinery.  The mux layer is even more standalone -- it's just a framing protocol.
 
-### Why `Client` is a value struct, not a pointer
+### Why `Client` is the filesystem
 
-`Client` is immutable configuration.  Value semantics prevent accidental shared state between `Connect()` calls.  `Session` (the result of `Connect()`) holds the live connection state and is naturally a pointer.
+Every operation needs a connection of its own, so there is no live state for a separate session type to hold.  Making the configuration itself the `fs.FS` leaves nothing to get out of sync, works the same in module and root mode, and is safe for concurrent use.
 
 ### Why `HandleConnection` takes `io.ReadWriter`, not `net.Conn`
 
@@ -1005,27 +950,23 @@ The caller controls transport.  Tests use `rsyncfs.BufPipe()`, a bounded in-memo
 
 The library doesn't parse `secrets file` format or manage user databases.  The `AuthCallback` on the server and `AuthResponse` on the client let the caller plug in any authentication mechanism.  `PasswordAuth` provides the common case (standard rsync password+challenge digest).
 
-### Why `ConnectFunc` instead of a dialer field
+### Why `Dial` instead of a dialer field
 
-`ConnectFunc` is a simple function type that the caller implements.  It receives the module name (or `""` for `#list`) and returns an `io.ReadWriter`.  This is more flexible than embedding `net.Dialer` -- the caller can use TCP, Unix sockets, SSH sessions, or any custom transport.
+A function which receives the module name (or `""` for a listing) is more flexible than embedding `net.Dialer`: the caller can use TCP, Unix sockets, SSH sessions, or any custom transport.  It returns an `io.ReadWriteCloser` because the Client owns the connection from then on.
 
 ### Why no goroutines in the library
 
-The library is synchronous and connection-oriented.  `HandleConnection` blocks until the connection is done.  `Connect` blocks until the handshake completes.  The caller manages concurrency (one goroutine per connection, connection pooling, etc).  This matches the goals.md constraint and keeps the API simple.
+The library is synchronous and connection-oriented.  `HandleConnection` blocks until the connection is done, and each `Client` method blocks until it has its answer.  The caller manages concurrency (one goroutine per connection, connection pooling, etc).  This matches the goals.md constraint and keeps the API simple.
 
 ### Why no `context.Context` in the API
 
 The library does not accept `context.Context` in any API method.  Three reasons:
 
-- `Session` implements `fs.FS`, whose `Open(name string) (fs.File, error)` signature cannot take context.  Adding context to `Connect()` or `HandleConnection()` while leaving `Open()` context-free creates an inconsistent API.
+- `Client` implements `fs.FS`, whose `Open(name string) (fs.File, error)` signature cannot take context.  Adding context to `HandleConnection()` while leaving `Open()` context-free creates an inconsistent API.
 - The library has no internal goroutines.  Context is useful for cancelling background work; these methods block synchronously on I/O with nothing to cancel internally.
 - Callers that need cancellation can close the underlying transport (e.g., `net.Conn.Close()`) to unblock the library's I/O calls, or wrap the blocking call in a goroutine with `select` on `ctx.Done()`.
 
 If the library later adds internal goroutines (e.g., for concurrent transfers or background caching), context.Context can be evaluated at that point.  The goals.md constraint requires consulting before adding goroutines.
-
-### Why `Session` implements `fs.FS`, not `Client`
-
-`Client` is config; `Session` is the live connection.  `fs.FS.Open()` operates on a connection -- it reads file lists and transfers data.  Separating config from connection state makes the API clean: construct `Client` once, call `Connect()` multiple times for independent sessions.
 
 ### Why the delta stream is in `protocol/`
 

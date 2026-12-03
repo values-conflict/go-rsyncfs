@@ -2,8 +2,12 @@ package protocol
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 )
+
+// errIntOverflow is returned for a variable-length integer whose first byte claims more bytes than the type holds (upstream read_varint and read_varlong both abort on this).
+var errIntOverflow = errors.New("overflow in variable-length integer")
 
 // Lookup table for variable-length integer decoding.
 // Indexed by first_byte / 4, returns the number of extra bytes to read.
@@ -101,6 +105,9 @@ func ReadVarint(r io.Reader) (int32, error) {
 	extra := int(intByteExtra[ch[0]/4])
 
 	var u [5]byte
+	if extra >= len(u) {
+		return 0, errIntOverflow
+	}
 	if extra > 0 {
 		if _, err := io.ReadFull(r, u[:extra]); err != nil {
 			return 0, err
@@ -114,8 +121,7 @@ func ReadVarint(r io.Reader) (int32, error) {
 	return int32(binary.LittleEndian.Uint32(u[:])), nil
 }
 
-// WriteVarlong writes a signed int64 using rsync's variable-length encoding with a
-// minimum byte count.  The minimum is typically 3 or 4.
+// WriteVarlong writes a signed int64 using rsync's variable-length encoding with a minimum byte count.  The minimum is typically 3 or 4.
 func WriteVarlong(w io.Writer, x int64, minBytes byte) error {
 	var b [9]byte
 	binary.LittleEndian.PutUint64(b[1:], uint64(x))
@@ -139,9 +145,11 @@ func WriteVarlong(w io.Writer, x int64, minBytes byte) error {
 	return err
 }
 
-// ReadVarlong reads a signed int64 using rsync's variable-length encoding with a
-// minimum byte count.
+// ReadVarlong reads a signed int64 using rsync's variable-length encoding with a minimum byte count.
 func ReadVarlong(r io.Reader, minBytes byte) (int64, error) {
+	if minBytes < 1 || minBytes > 8 {
+		return 0, errIntOverflow
+	}
 	b2 := make([]byte, minBytes)
 	if _, err := io.ReadFull(r, b2); err != nil {
 		return 0, err
@@ -150,6 +158,9 @@ func ReadVarlong(r io.Reader, minBytes byte) (int64, error) {
 	extra := int(intByteExtra[b2[0]/4])
 
 	var u [9]byte
+	if int(minBytes)+extra > len(u) {
+		return 0, errIntOverflow
+	}
 	copy(u[:], b2[1:]) // C: memcpy(u.b, b2+1, min_bytes-1)
 
 	if extra > 0 {
@@ -168,8 +179,7 @@ func ReadVarlong(r io.Reader, minBytes byte) (int64, error) {
 }
 
 // WriteLongInt writes a signed integer using rsync's legacy longint encoding (proto < 30).
-// Values in [0, 0x7FFFFFFF] are written as 4 bytes LE.  All other values use a
-// sentinel (0xFFFFFFFF) followed by the full 8-byte LE representation.
+// Values in [0, 0x7FFFFFFF] are written as 4 bytes LE.  All other values use a sentinel (0xFFFFFFFF) followed by the full 8-byte LE representation.
 func WriteLongInt(w io.Writer, x int64) error {
 	if x >= 0 && x <= 0x7FFFFFFF {
 		var b [4]byte
@@ -208,21 +218,23 @@ func ReadLongInt(r io.Reader) (int64, error) {
 	return int64(binary.LittleEndian.Uint64(b64[:])), nil
 }
 
-// NdxState tracks delta-encoding state for compressed NDX (proto >= 30).
-// Zero value is valid: prevPositive = -1, prevNegative = 1.
+// NdxState tracks delta-encoding state for compressed NDX (proto >= 30), for one direction of one connection.  The zero value is ready for use.
 type NdxState struct {
 	prevPositive int32
 	prevNegative int32
+	started      bool
 }
 
-// NewNdxState returns a new NdxState with default zero-value trackers.
-func NewNdxState() *NdxState {
-	return &NdxState{prevPositive: -1, prevNegative: 1}
+// start puts the trackers where upstream starts them.
+func (s *NdxState) start() {
+	if !s.started {
+		s.prevPositive, s.prevNegative, s.started = -1, 1, true
+	}
 }
 
-// WriteNdx writes a compressed NDX index.  NDX_DONE (-1) is encoded as a
-// single byte 0x00 with no side effects on the state trackers.
+// WriteNdx writes a compressed NDX index.  NDX_DONE (-1) is encoded as a single byte 0x00 with no side effects on the state trackers.
 func (s *NdxState) WriteNdx(w io.Writer, ndx int32) error {
+	s.start()
 	var b [6]byte
 	cnt := 0
 
@@ -251,7 +263,7 @@ func (s *NdxState) WriteNdx(w io.Writer, ndx int32) error {
 			b[cnt] = byte(diff)
 			cnt++
 		}
-	} else if ndx == NDxDone {
+	} else if ndx == NdxDone {
 		b[0] = 0
 		cnt = 1
 	} else {
@@ -288,10 +300,9 @@ func (s *NdxState) WriteNdx(w io.Writer, ndx int32) error {
 	return err
 }
 
-// ReadNdx reads a compressed NDX index.  Returns NDxDone (-1) for the
-// end-of-list marker.  A peer-supplied index that overflows signed int32
-// is rejected with an error.
+// ReadNdx reads a compressed NDX index.  Returns NdxDone (-1) for the end-of-list marker.  A peer-supplied index that overflows signed int32 is rejected with an error.
 func (s *NdxState) ReadNdx(r io.Reader) (int32, error) {
+	s.start()
 	var b [4]byte
 	if _, err := io.ReadFull(r, b[:1]); err != nil {
 		return 0, err
@@ -303,7 +314,7 @@ func (s *NdxState) ReadNdx(r io.Reader) (int32, error) {
 		}
 		return s.readNdxPositive(r, b[1:], &s.prevNegative, true)
 	} else if b[0] == 0 {
-		return NDxDone, nil
+		return NdxDone, nil
 	}
 
 	return s.readNdxPositive(r, b[:1], &s.prevPositive, false)

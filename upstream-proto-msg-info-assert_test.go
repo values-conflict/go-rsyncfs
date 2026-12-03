@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-msg-info-assert_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Port of the upstream testsuite test proto-msg-info-assert_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // What the upstream test catches: a remotely-reachable abort in rwrite() (log.c).  A daemon receiver child that receives a MSG_INFO/MSG_ERROR frame from the wire called rwrite() with is_utf8 = !am_generator = 1, and the send_msgs_to_gen branch used to assert(!is_utf8) -- so a peer that sent such a message to the receiver triggered a SIGABRT of the per-connection child.  Legitimate senders never put these tags on the wire.  The fix drops the assert: the message is forwarded to the sibling, logged, and the data stream simply continues -- control frames interleaved with data are not protocol violations.
 //
@@ -37,9 +37,7 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 		t.Fatalf("NewServer: %v", err)
 	}
 
-	// BufPipe rather than net.Pipe: the algorithm negotiation has both
-	// sides send their vstring before reading the peer's, so a
-	// zero-capacity pipe deadlocks on the handshake
+	// BufPipe rather than net.Pipe: the algorithm negotiation has both sides send their vstring before reading the peer's, so a zero-capacity pipe deadlocks on the handshake
 	serverConn, clientConn := BufPipe()
 	done := make(chan error, 1)
 	go func() {
@@ -62,9 +60,7 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 		return b
 	}
 
-	// handshake: proto 30, no auth, NUL-terminated args with the -e
-	// client_info (so CF_VARINT_FLIST_FLAGS is negotiated and the
-	// algorithm vstrings are exchanged), compat flags, vstrings, seed
+	// handshake: proto 30, no auth, NUL-terminated args with the -e client_info (so CF_VARINT_FLIST_FLAGS is negotiated and the algorithm vstrings are exchanged), compat flags, vstrings, seed
 	mustWrite([]byte("@RSYNCD: 30.0 md5 md4\n"))
 	if g, err := readLine(clientConn); err != nil || !strings.HasPrefix(g, "@RSYNCD: ") {
 		t.Fatalf("server greeting: %q (%v)", g, err)
@@ -81,8 +77,7 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 	if compat&protocol.CompatVarintFlistFlags == 0 {
 		t.Fatalf("compat flags = %#x, want CF_VARINT_FLIST_FLAGS", compat)
 	}
-	// the client sends its checksum list before reading the server's
-	// (both sides send first; BufPipe carries the crossing writes)
+	// the client sends its checksum list before reading the server's (both sides send first; BufPipe carries the crossing writes)
 	if err := protocol.WriteVstring(clientConn, "md5 md4"); err != nil {
 		t.Fatalf("write checksum list: %v", err)
 	}
@@ -91,8 +86,7 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 	}
 	mustRead(4) // checksum seed (raw, pre-mux)
 
-	// from here the client's output is multiplexed: selectors, sum
-	// heads, and the phase exchange all ride MSG_DATA frames
+	// from here the client's output is multiplexed: selectors, sum heads, and the phase exchange all ride MSG_DATA frames
 	mw := mux.NewWriter(clientConn)
 	mr := mux.NewReader(clientConn)
 	writeMux := func(b []byte) {
@@ -107,16 +101,12 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 
 	// filter list: a single int32(0)
 	writeMux([]byte{0, 0, 0, 0})
-	// the file list frame: drain it (its layout is covered by the
-	// proto-27 test; here we only need the stream positioned)
+	// the file list frame: drain it (its layout is covered by the proto-27 test; here we only need the stream positioned)
 	if _, err := mr.ReadDataChunk(); err != nil {
 		t.Fatalf("read flist frame: %v", err)
 	}
 
-	// the transfer: selector for ndx 1 (compressed NDX: the first
-	// positive value starts the delta chain at -1, so ndx 1 encodes as
-	// the single byte 0x02; iflags uint16 = ITEM_TRANSFER) + a null
-	// sum head (16 zero bytes)
+	// the transfer: selector for ndx 1 (compressed NDX: the first positive value starts the delta chain at -1, so ndx 1 encodes as the single byte 0x02; iflags uint16 = ITEM_TRANSFER) + a null sum head (16 zero bytes)
 	var selBuf bytes.Buffer
 	selBuf.WriteByte(0x02) // NDX 1
 	var iflags [2]byte
@@ -125,15 +115,13 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 	selBuf.Write(make([]byte, 16)) // null sum head
 	writeMux(selBuf.Bytes())
 
-	// the response: echoed selector, echoed null sum head, the whole file
-	// as one literal token (null sums -> whole-file literal), the end
-	// token, and the 16-byte whole-file checksum
+	// the response: echoed selector, echoed null sum head, the whole file as one literal token (null sums -> whole-file literal), the end token, and the 16-byte whole-file checksum
 	resp, err := mr.ReadDataChunk()
 	if err != nil {
 		t.Fatalf("read transfer response: %v", err)
 	}
 	rp := bytes.NewReader(resp)
-	echoNdx, err := protocol.NewNdxState().ReadNdx(rp)
+	echoNdx, err := new(protocol.NdxState).ReadNdx(rp)
 	if err != nil || echoNdx != 1 {
 		t.Fatalf("echoed ndx: %v (%d)", err, echoNdx)
 	}
@@ -169,8 +157,7 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 	if _, err := io.ReadFull(rp, fileSum); err != nil {
 		t.Fatalf("read file checksum: %v", err)
 	}
-	// proto >= 30 servers default to md5, so the whole-file checksum
-	// rides the md5 scheme
+	// proto >= 30 servers default to md5, so the whole-file checksum rides the md5 scheme
 	h := md5.New()
 	h.Write(data)
 	want := h.Sum(nil)
@@ -178,16 +165,12 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 		t.Fatalf("file checksum = % x, want % x", fileSum, want)
 	}
 
-	// the attack: a peer MSG_INFO frame on the selector channel, with the
-	// upstream test's marker payload
+	// the attack: a peer MSG_INFO frame on the selector channel, with the upstream test's marker payload
 	var msgHdr [4]byte
 	binary.LittleEndian.PutUint32(msgHdr[:], (uint32(7+mux.MsgInfo)<<24)|uint32(len(msgInfoMarker)))
 	mustWrite(append(msgHdr[:], msgInfoMarker...))
 
-	// the session must continue as if the frame had not arrived: the
-	// three-phase NDX_DONE exchange (proto 30: compressed NDX, one byte
-	// each).  The server echoes the first two phase markers and breaks
-	// on the third, then writes one trailing NDX_DONE and the stats
+	// the session must continue as if the frame had not arrived: the three-phase NDX_DONE exchange (proto 30: compressed NDX, one byte each); the server echoes the first two phase markers and breaks on the third, then writes one trailing NDX_DONE and the stats
 	for i := 0; i < 3; i++ {
 		writeMux([]byte{0x00}) // NDX_DONE
 		if i < 2 {
@@ -207,11 +190,16 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 	if err != nil {
 		t.Fatalf("read stats frame: %v", err)
 	}
-	// five varlong30 stats: (0, 0, totalSize, 0, 0) with totalSize = 11.
-	// Each varlong30 is at least 3 bytes, so 0 encodes as 00 00 00 and 11
-	// as 00 0b 00
-	if !bytes.Equal(stats, []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}) {
-		t.Fatalf("stats = % x, want varlong30 (0, 0, 11, 0, 0)", stats)
+	// five varlong30 stats: bytes read, bytes written, total file size (11), and two flist timings which are not measured
+	statsReader := bytes.NewReader(stats)
+	var got [5]int64
+	for i := range got {
+		if got[i], err = protocol.ReadVarlong(statsReader, 3); err != nil {
+			t.Fatalf("read stat %d from % x: %v", i, stats, err)
+		}
+	}
+	if got[0] <= 0 || got[1] <= 11 || got[2] != 11 || got[3] != 0 || got[4] != 0 {
+		t.Fatalf("stats = %v, want byte counts, a total size of 11, and two zero timings", got)
 	}
 	writeMux([]byte{0x00}) // final goodbye NDX_DONE (proto 30: single)
 
@@ -246,8 +234,7 @@ func TestUpstream_ProtoMsgInfoAssert(t *testing.T) {
 		t.Fatalf("server greeting = %q", g)
 	}
 	clientConn.Write([]byte("#list\n"))
-	// the module list is a line per module plus the exit marker; the
-	// connection only unwinds once the client side is closed
+	// the module list is a line per module plus the exit marker; the connection only unwinds once the client side is closed
 	if l, err := readLine(clientConn); err != nil || !strings.HasPrefix(l, "mod") {
 		t.Fatalf("module list = %q (err %v), want a line starting with \"mod\"", l, err)
 	}

@@ -2,7 +2,10 @@ package rsyncfs
 
 import (
 	"bytes"
+	"crypto/md5"
+	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"testing"
@@ -112,14 +115,19 @@ func TestHandleConnection_UnknownModule(t *testing.T) {
 }
 
 func TestHandleConnection_AuthSuccess(t *testing.T) {
+	// the response is digest(password + challenge text)
+	respond := func(challenge string) []byte {
+		sum := md5.Sum([]byte("s3cret" + challenge))
+		return sum[:]
+	}
 	mod := &ServerModule{
 		Name: "testmod",
 		FS:   fstest.MapFS{},
-		AuthCallback: func(username string, challenge []byte) ([]byte, error) {
-			if username != "testuser" {
-				return nil, nil
+		AuthCallback: func(username, digest, challenge string) ([]byte, error) {
+			if username != "testuser" || digest != "md5" {
+				return nil, fmt.Errorf("unexpected user %q or digest %q", username, digest)
 			}
-			return challenge, nil // echo challenge as expected hash
+			return respond(challenge), nil
 		},
 	}
 	s, err := NewServer(mod)
@@ -157,10 +165,10 @@ func TestHandleConnection_AuthSuccess(t *testing.T) {
 	if len(parts) < 3 {
 		t.Fatalf("invalid AUTHREQD format: %q", line)
 	}
-	challengeB64 := string(bytes.TrimSpace(parts[2]))
+	challenge := string(bytes.TrimSpace(parts[2]))
 
-	// compute auth response (echo challenge as hash)
-	_, _ = clientConn.Write([]byte("testuser " + challengeB64 + "\n"))
+	// answer the challenge, in unpadded base64
+	_, _ = clientConn.Write([]byte("testuser " + base64.RawStdEncoding.EncodeToString(respond(challenge)) + "\n"))
 
 	// read auth result
 	line, err = readLine(clientConn)
@@ -171,9 +179,8 @@ func TestHandleConnection_AuthSuccess(t *testing.T) {
 		t.Fatalf("expected '@RSYNCD: OK', got %q", line)
 	}
 
-	// send arguments (proto 30+, null-terminated)
-	// no 'v' in client_info to skip algorithm negotiation (avoids net.Pipe deadlock)
-	_, _ = clientConn.Write([]byte(".\x00--server\x00--sender\x00-vlogDtpre.iLsfxCIu\x00.\x00\x00"))
+	// send arguments (proto 30+, null-terminated), with no 'v' in client_info so as to skip algorithm negotiation (avoids net.Pipe deadlock)
+	_, _ = clientConn.Write([]byte("--server\x00--sender\x00-vlogDtpre.iLsfxCIu\x00.\x00testmod/\x00\x00"))
 
 	// read compat flags varint
 	compatFlags, err := protocol.ReadVarint(clientConn)
@@ -182,8 +189,7 @@ func TestHandleConnection_AuthSuccess(t *testing.T) {
 	}
 	t.Logf("compat flags: 0x%x", compatFlags)
 
-	// without 'v' flag, no algorithm negotiation -- defaults used
-	// read checksum seed
+	// read the checksum seed; without the 'v' flag there is no algorithm negotiation
 	var seedBuf [4]byte
 	if _, err := io.ReadFull(clientConn, seedBuf[:]); err != nil {
 		t.Fatalf("read checksum seed: %v", err)
@@ -203,8 +209,8 @@ func TestHandleConnection_AuthFailure(t *testing.T) {
 	mod := &ServerModule{
 		Name: "testmod",
 		FS:   fstest.MapFS{},
-		AuthCallback: func(username string, challenge []byte) ([]byte, error) {
-			return nil, nil // always fail
+		AuthCallback: func(username, digest, challenge string) ([]byte, error) {
+			return nil, nil // an empty expectation, which must not match an empty response
 		},
 	}
 	s, err := NewServer(mod)
@@ -231,8 +237,8 @@ func TestHandleConnection_AuthFailure(t *testing.T) {
 	// read auth challenge
 	_, _ = readLine(clientConn)
 
-	// send bad auth response
-	_, _ = clientConn.Write([]byte("testuser d3JvbmdoYXNo\n"))
+	// send an empty auth response
+	_, _ = clientConn.Write([]byte("testuser \n"))
 
 	// read error response
 	line, _ := readLine(clientConn)
@@ -352,7 +358,7 @@ func TestHandleConnection_VersionNegotiation(t *testing.T) {
 	}
 
 	// send arguments (proto 30+, null-terminated, no 'v' flag to skip algorithm negotiation)
-	_, _ = clientConn.Write([]byte(".\x00--server\x00--sender\x00-vlogDtpre.iLsfxCIu\x00.\x00\x00"))
+	_, _ = clientConn.Write([]byte("--server\x00--sender\x00-vlogDtpre.iLsfxCIu\x00.\x00testmod/\x00\x00"))
 
 	// read compat flags
 	_, err = protocol.ReadVarint(clientConn)
@@ -376,8 +382,7 @@ func TestHandleConnection_VersionNegotiation(t *testing.T) {
 }
 
 func TestHandleConnection_AlgorithmNegotiation(t *testing.T) {
-	// test the CF_VARINT_FLIST_FLAGS path with algorithm negotiation
-	// uses a custom bidirectional pipe to avoid net.Pipe deadlock
+	// test the CF_VARINT_FLIST_FLAGS path with algorithm negotiation, over a custom bidirectional pipe to avoid net.Pipe deadlock
 	mod := &ServerModule{Name: "testmod", FS: fstest.MapFS{}}
 	s, err := NewServer(mod)
 	if err != nil {
@@ -408,7 +413,7 @@ func TestHandleConnection_AlgorithmNegotiation(t *testing.T) {
 	}
 
 	// send arguments WITH 'v' flag in client_info (triggers algorithm negotiation)
-	_, _ = clientRW.Write([]byte(".\x00--server\x00--sender\x00-vlogDtpre.iLsfxCIvu\x00.\x00\x00"))
+	_, _ = clientRW.Write([]byte("--server\x00--sender\x00-vlogDtpre.iLsfxCIvu\x00.\x00testmod/\x00\x00"))
 
 	// read compat flags
 	compatFlags, err := protocol.ReadVarint(clientRW)
@@ -419,8 +424,7 @@ func TestHandleConnection_AlgorithmNegotiation(t *testing.T) {
 		t.Error("expected CF_VARINT_FLIST_FLAGS in compat flags")
 	}
 
-	// algorithm negotiation: read server's checksum list, send client's list
-	// must read server's first to avoid deadlock (server sends first)
+	// algorithm negotiation: the server sends its checksum list first, so read that before sending ours to avoid deadlock
 	serverChecksums, err := protocol.ReadVstring(clientRW)
 	if err != nil {
 		t.Fatalf("read server checksum list: %v", err)
@@ -475,10 +479,9 @@ func TestHandleConnection_OldProtocol(t *testing.T) {
 	}
 
 	// arguments (proto < 30, newline-terminated, doubled to end)
-	_, _ = clientConn.Write([]byte(".\n--server\n--sender\n-vlogDtpre\n.\n\n"))
+	_, _ = clientConn.Write([]byte("--server\n--sender\n-vlogDtpre\n.\ntestmod/\n\n"))
 
-	// no compat flags and no algorithm negotiation for proto < 30, but
-	// the checksum seed is written on every protocol version
+	// no compat flags and no algorithm negotiation for proto < 30, but the checksum seed is written on every protocol version
 	var seedBuf [4]byte
 	if _, err := io.ReadFull(clientConn, seedBuf[:]); err != nil {
 		t.Fatalf("read checksum seed: %v", err)
@@ -492,9 +495,7 @@ func TestHandleConnection_OldProtocol(t *testing.T) {
 		t.Fatalf("write exclude list: %v", err)
 	}
 
-	// from here on the daemon's output is legacy-multiplexed (proto
-	// 23-29: only the daemon's stream is framed) while the client's
-	// stays plain bytes.  readFrame pulls one MSG_DATA frame.
+	// from here on the daemon's output is legacy-multiplexed (proto 23-29: only the daemon's stream is framed) while the client's stays plain bytes; readFrame pulls one MSG_DATA frame
 	readFrame := func(wantLen int) []byte {
 		t.Helper()
 		var hdr [4]byte
@@ -518,40 +519,34 @@ func TestHandleConnection_OldProtocol(t *testing.T) {
 		return int32(binary.LittleEndian.Uint32(b[off : off+4]))
 	}
 
-	// the file list frame: one entry ("."), the end marker, the uid/gid
-	// list terminators (the -o/-g in the args), and the io_error
-	// trailer.  The entry layout for proto 27 is: xflags byte, l2 byte,
-	// name, longint size, int32 mtime, int32 mode, then the preserved
-	// uid and gid as int32 each.
+	// the file list frame: one entry ("."), the end marker, the uid/gid list terminators (the -o/-g in the args), and the io_error trailer; the entry layout for proto 27 is: xflags byte, l2 byte, name, longint size, int32 mtime (omitted as XMIT_SAME_TIME here: an fs.FS which keeps no times reports the epoch), int32 mode, then the preserved uid and gid as int32 each
 	flist := readFrame(-1)
-	const flistLen = 36
+	const flistLen = 32
 	if len(flist) != flistLen {
 		t.Fatalf("flist frame = %d bytes, want %d: % x", len(flist), flistLen, flist)
 	}
-	want := [3]byte{0x01, 0x01, 0x2e} // TOP_DIR, l2=1, "."
+	want := [3]byte{0x81, 0x01, 0x2e} // TOP_DIR + SAME_TIME, l2=1, "."
 	if !bytes.Equal(flist[:3], want[:]) {
 		t.Fatalf("flist entry header = % x, want % x", flist[:3], want[:])
 	}
 	if v := int32le(flist, 3); v != 0 {
 		t.Fatalf("entry size = %d, want 0", v)
 	}
-	mode := int32le(flist, 11)
+	mode := int32le(flist, 7)
 	if uint32(mode) != 0o040555 { // S_IFDIR | 0555 (MapFS root)
 		t.Fatalf("entry mode = %#o, want %#o", uint32(mode), 0o040555)
 	}
-	t.Logf("flist entry: uid=%d gid=%d mode=%#o", int32le(flist, 15), int32le(flist, 19), uint32(mode))
-	if flist[23] != 0 { // end marker: a single zero byte
-		t.Fatalf("flist end marker = %d, want 0", flist[23])
+	t.Logf("flist entry: uid=%d gid=%d mode=%#o", int32le(flist, 11), int32le(flist, 15), uint32(mode))
+	if flist[19] != 0 { // end marker: a single zero byte
+		t.Fatalf("flist end marker = %d, want 0", flist[19])
 	}
-	for off, what := range map[int]string{24: "uid list terminator", 28: "gid list terminator", 32: "io_error trailer"} {
+	for off, what := range map[int]string{20: "uid list terminator", 24: "gid list terminator", 28: "io_error trailer"} {
 		if v := int32le(flist, off); v != 0 {
 			t.Fatalf("%s = %d, want 0", what, v)
 		}
 	}
 
-	// selector loop: the generator sends a (null) sum struct for the
-	// directory item, gets it echoed back with an empty body, and then
-	// finishes with two NDX_DONE packets and the final goodbye.
+	// selector loop: the generator sends a (null) sum struct for the directory item, gets it echoed back with an empty body, and then finishes with two NDX_DONE packets and the final goodbye
 	writeInt32 := func(v int32) {
 		t.Helper()
 		var b [4]byte
@@ -566,8 +561,7 @@ func TestHandleConnection_OldProtocol(t *testing.T) {
 		writeInt32(0) // null sum head (proto 27)
 	}
 
-	// the response frame: echoed ndx, echoed sum head, the delta end
-	// token, and the 16-byte whole-file checksum
+	// the response frame: echoed ndx, echoed sum head, the delta end token, and the 16-byte whole-file checksum
 	resp := readFrame(40)
 	if v := int32le(resp, 0); v != 0 {
 		t.Fatalf("echoed ndx = %d, want 0", v)
@@ -580,10 +574,7 @@ func TestHandleConnection_OldProtocol(t *testing.T) {
 	if v := int32le(resp, 20); v != 0 {
 		t.Fatalf("delta end token = %d, want 0", v)
 	}
-	// below proto 30 the whole-file checksum is the legacy streaming
-	// MD4, which feeds the seed into the context before the data --
-	// for a directory item (no data) that is just the digest of the
-	// seed bytes
+	// below proto 30 the whole-file checksum is the legacy streaming MD4, which feeds the seed into the context before the data -- for a directory item (no data) that is just the digest of the seed bytes
 	var wantSum [16]byte
 	md4h := md4.New()
 	md4h.Write(seedBuf[:])
@@ -601,12 +592,10 @@ func TestHandleConnection_OldProtocol(t *testing.T) {
 		t.Fatalf("post-loop NDX_DONE = %d, want -1", v)
 	}
 
-	// stats frame: three longints (proto < 29)
+	// stats frame: three longints (proto < 29) -- bytes read, bytes written, and total file size (this module has no files)
 	stats := readFrame(12)
-	for off, want := range []int32{0, 0, 0} {
-		if v := int32le(stats, off*4); v != want {
-			t.Fatalf("stat %d = %d, want %d", off, v, want)
-		}
+	if read, written, size := int32le(stats, 0), int32le(stats, 4), int32le(stats, 8); read <= 0 || written <= 0 || size != 0 {
+		t.Fatalf("stats = (%d, %d, %d), want byte counts and a total size of 0", read, written, size)
 	}
 
 	writeInt32(-1) // final goodbye

@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test proto-cleared-ndx_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Skipped port: upstream testsuite test proto-cleared-ndx_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // The upstream test: a peer can send duplicate file-list entries; the receiver's flist_sort_and_clean() clear_file()s the second slot (name and mode zeroed) but leaves it indexable.  A transfer-phase ndx for that cleared slot used to resolve to the dead file_struct and NULL-deref in the name path.  The fix refuses the inactive entry at ndx resolution ("refusing transfer of cleared file index N").
 //

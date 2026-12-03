@@ -4,7 +4,7 @@ package protocol
 const (
 	MinProtocolVersion     = 20 // oldest supported
 	OldProtocolVersion     = 25 // threshold for "very old" warning
-	CurrentProtocolVersion = 32 // latest
+	CurrentProtocolVersion = 33 // latest
 	MaxProtocolVersion     = 40 // forward-compatibility headroom
 )
 
@@ -27,9 +27,7 @@ const (
 	IOERRVanished = 1 << 1 // file vanished during transfer
 	IOERRDelLimit = 1 << 2 // delete limit reached
 
-	// Mask of all defined IOERR_* bits.  Sanitize peer-supplied
-	// MSG_IO_ERROR payloads against this to prevent a malicious peer
-	// from setting arbitrary undefined bits in the local io_error.
+	// Mask of all defined IOERR_* bits.  Sanitize peer-supplied MSG_IO_ERROR payloads against this to prevent a malicious peer from setting arbitrary undefined bits in the local io_error.
 	IOERRValidMask = IOERRGeneral | IOERRVanished | IOERRDelLimit
 )
 
@@ -37,6 +35,7 @@ const (
 const (
 	XmitTopDir           = 1 << 0
 	XmitSameMode         = 1 << 1
+	XmitSameRdevPre28    = 1 << 2 // proto < 28 devices and specials
 	XmitExtendedFlags    = 1 << 2 // proto >= 28 (replaces XmitSameRdevPre28)
 	XmitSameUID          = 1 << 3
 	XmitSameGID          = 1 << 4
@@ -81,6 +80,6 @@ const (
 
 // Special NDX values matching upstream rsync.h.
 const (
-	NDxDone     int32 = -1 // all file lists complete
-	NDXFlistEOF int32 = -2 // end of sub-list (inc_recurse)
+	NdxDone     int32 = -1 // all file lists complete
+	NdxFlistEOF int32 = -2 // end of sub-list (inc_recurse)
 )

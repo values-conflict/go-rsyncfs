@@ -3,6 +3,8 @@ package rsyncfs
 import (
 	"fmt"
 	"io/fs"
+	"strings"
+	"unicode"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
@@ -10,7 +12,7 @@ import (
 // Server represents an rsync daemon that serves one or more modules.
 // Construct with NewServer.  A single Server handles multiple connections.
 type Server struct {
-	modules map[string]*ServerModule
+	modules []*ServerModule // in listing order
 
 	// Greeting is the greeting the server advertises on every connection.
 	// Zero-value fields are filled by [protocol.Greeting.ApplyDefaults].
@@ -30,27 +32,57 @@ type Server struct {
 
 // ServerModule wraps a backing filesystem with rsync module configuration.
 type ServerModule struct {
-	Name     string // module name
-	Comment  string // displayed in #list
-	FS       fs.FS  // backing filesystem
-	ReadOnly bool   // true = reject push operations
+	Name    string // module name
+	Comment string // displayed in #list
 
-	// AuthCallback verifies a username+challenge response for this module.
-	// Returns the expected raw digest bytes, or an error to reject.
-	// Nil means no authentication required for this module.
-	// Matches rsync's per-module secrets file model.
-	AuthCallback func(username string, challenge []byte) ([]byte, error)
+	// FS is the filesystem served.  Paths chosen by clients are confined to
+	// it, including through its symbolic links, but an implementation such as
+	// [os.DirFS] does not defend against a link being swapped in while a
+	// request is running; prefer the filesystem of an [os.Root].
+	FS fs.FS
+
+	// ReadOnly records that pushes are to be refused as such.  Writing is not
+	// supported yet, so they are refused either way.
+	ReadOnly bool
+
+	// AuthCallback authenticates a user for this module (matching rsync's
+	// per-module secrets file model).  It returns the raw response expected
+	// from username for the given challenge under the named digest, or an
+	// error to reject; [PasswordAuth] computes the expected response from a
+	// password.  Nil means no authentication is required for this module.
+	AuthCallback func(username, digest, challenge string) ([]byte, error)
 }
 
-// NewServer creates a new rsync daemon server with the provided modules.
-// Returns an error if any two modules share the same name.
+// NewServer creates a new rsync daemon server with the provided modules, which are listed to clients in the order given.  Returns an error for a module without a filesystem, with a duplicate name, or with a name which cannot appear on the wire.
 func NewServer(mods ...*ServerModule) (*Server, error) {
-	modules := make(map[string]*ServerModule, len(mods))
+	s := &Server{}
 	for _, m := range mods {
-		if _, exists := modules[m.Name]; exists {
+		if !validModuleName(m.Name) {
+			return nil, fmt.Errorf("invalid module name %q", m.Name)
+		}
+		if m.FS == nil {
+			return nil, fmt.Errorf("module %q has no filesystem", m.Name)
+		}
+		if s.module(m.Name) != nil {
 			return nil, fmt.Errorf("duplicate module name %q", m.Name)
 		}
-		modules[m.Name] = m
+		s.modules = append(s.modules, m)
 	}
-	return &Server{modules: modules}, nil
+	return s, nil
+}
+
+// module returns the module called name, or nil.
+func (s *Server) module(name string) *ServerModule {
+	for _, m := range s.modules {
+		if m.Name == name {
+			return m
+		}
+	}
+	return nil
+}
+
+// validModuleName reports whether name can be requested and listed: it is a single path element which the line-based handshake cannot mistake for anything else.
+func validModuleName(name string) bool {
+	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "/\\") && !strings.HasPrefix(name, "#") && !strings.HasPrefix(name, "@") &&
+		strings.IndexFunc(name, unicode.IsControl) < 0
 }

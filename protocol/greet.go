@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,9 +17,7 @@ type Greeting struct {
 // ParseGreeting parses a raw greeting line from an rsync server or client.
 // Format: "@RSYNCD: <version>[.<subprotocol>] [<digests>...]\n"
 //
-// The subprotocol is optional below version 30 (old clients send a bare
-// version); a missing subprotocol on version 30 or above is a protocol
-// error, matching exchange_protocols in clientserver.c.
+// The subprotocol is optional below version 30 (old clients send a bare version); a missing subprotocol on version 30 or above is a protocol error, matching exchange_protocols in clientserver.c.
 func ParseGreeting(line string) (*Greeting, error) {
 	line = strings.TrimSpace(line)
 
@@ -32,7 +31,7 @@ func ParseGreeting(line string) (*Greeting, error) {
 		return nil, fmt.Errorf("greeting missing version information")
 	}
 
-	// Parse version and optional subprotocol (e.g., "32.0" or "27")
+	// parse version and optional subprotocol (e.g., "32.0" or "27")
 	verMajor, verMinor, hasSub := strings.Cut(parts[0], ".")
 	version, err := strconv.Atoi(verMajor)
 	if err != nil {
@@ -124,25 +123,19 @@ func Negotiate(client, server Greeting) (version int, subProtocol byte, digest s
 		return 0, 0, "", fmt.Errorf("negotiated protocol version %d is too low (min %d)", version, MinProtocolVersion)
 	}
 
-	// digest negotiation: client preference wins. pick the first algorithm in the client's list that also appears in the server's list
-Loop:
-	for _, cd := range client.Digests {
-		for _, sd := range server.Digests {
-			if cd == sd {
-				digest = cd
-				break Loop
-			}
-		}
-	}
-
-	// fallback if no common digest found
-	if digest == "" {
+	// a side which sent no list gets the protocol's historical default (upstream negotiate_daemon_auth)
+	if len(client.Digests) == 0 || len(server.Digests) == 0 {
 		if version >= 30 {
-			digest = "md5"
-		} else {
-			digest = "md4"
+			return version, subProtocol, "md5", nil
 		}
+		return version, subProtocol, DigestLegacyMD4, nil
 	}
 
-	return version, subProtocol, digest, nil
+	// otherwise the client's preference wins: the first algorithm in the client's list which also appears in the server's; with nothing in common the digest is empty, which only matters if authentication is then required
+	for _, cd := range client.Digests {
+		if slices.Contains(server.Digests, cd) {
+			return version, subProtocol, cd, nil
+		}
+	}
+	return version, subProtocol, "", nil
 }

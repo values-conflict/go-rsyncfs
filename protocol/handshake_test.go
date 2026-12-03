@@ -103,7 +103,7 @@ func TestWriteModuleList(t *testing.T) {
 }
 
 func TestAuthChallenge(t *testing.T) {
-	challenge := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	challenge := "NggbbnsrqOAeZOX7uLsLIQ"
 
 	t.Run("write and read AUTHREQD", func(t *testing.T) {
 		var buf bytes.Buffer
@@ -115,18 +115,18 @@ func TestAuthChallenge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadAuthChallenge: %v", err)
 		}
-		if !bytes.Equal(got, challenge) {
-			t.Errorf("got %v, want %v", got, challenge)
+		if got != challenge {
+			t.Errorf("got %q, want %q", got, challenge)
 		}
 	})
 
-	t.Run("no auth required returns nil", func(t *testing.T) {
+	t.Run("no auth required returns nothing", func(t *testing.T) {
 		got, err := ReadAuthChallenge(bytes.NewReader([]byte("@RSYNCD: OK\n")))
 		if err != nil {
 			t.Fatalf("ReadAuthChallenge: %v", err)
 		}
-		if got != nil {
-			t.Errorf("got %v, want nil", got)
+		if got != "" {
+			t.Errorf("got %q, want nothing", got)
 		}
 	})
 
@@ -224,8 +224,7 @@ func TestNegotiateAlgorithms(t *testing.T) {
 	clientCompressions := []string{"zlib"}
 
 	t.Run("both sides negotiate", func(t *testing.T) {
-		// simulate the exchange: server writes first, then client reads, etc.
-		// both sides send before reading to avoid deadlock
+		// simulate the exchange, in which both sides send before reading to avoid deadlock
 		var serverOut, clientOut bytes.Buffer
 
 		// server sends its lists
@@ -395,8 +394,7 @@ func TestWriteError(t *testing.T) {
 }
 
 func TestExchangeVersion(t *testing.T) {
-	// ExchangeVersion sends then reads on both sides simultaneously.
-	// On synchronous pipes this deadlocks, so we test via buffer round-trip.
+	// both sides of ExchangeVersion send before reading, which deadlocks on synchronous pipes, so test via buffer round-trip
 	t.Run("same version", func(t *testing.T) {
 		// server sends 32, client sends 32
 		var serverOut, clientOut bytes.Buffer

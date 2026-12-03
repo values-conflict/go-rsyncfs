@@ -11,10 +11,7 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// pinnedVersionClient returns a Client that advertises exactly version in
-// its greeting (SubProtocol 0, the full supported digest list), so the
-// negotiated version is the minimum of the client's and the server's
-// advertised versions.
+// pinnedVersionClient returns a Client that advertises exactly version in its greeting (SubProtocol 0, the full supported digest list), so the negotiated version is the minimum of the client's and the server's advertised versions.
 func pinnedVersionClient(version int) Client {
 	return Client{
 		Module:   "testmod",
@@ -22,8 +19,14 @@ func pinnedVersionClient(version int) Client {
 	}
 }
 
-// pinnedVersionServer returns a Server whose greeting advertises exactly
-// version, serving the testmod module from [testModuleFS].
+// pinnedSession runs the handshake of a [pinnedVersionClient] over conn.
+func pinnedSession(version int, conn io.ReadWriteCloser) (*session, error) {
+	c := pinnedVersionClient(version)
+	c.Dial = dialOnce(conn)
+	return c.connect(query{path: ".", contents: true})
+}
+
+// pinnedVersionServer returns a Server whose greeting advertises exactly version, serving the testmod module from [testModuleFS].
 func pinnedVersionServer(t *testing.T, version int) *Server {
 	t.Helper()
 	s, err := NewServer(&ServerModule{Name: "testmod", FS: testModuleFS()})
@@ -34,11 +37,7 @@ func pinnedVersionServer(t *testing.T, version int) *Server {
 	return s
 }
 
-// TestVersionMatrix_Negotiated connects client@vN to server@vM for every
-// pair in [MinProtocolVersion..CurrentProtocolVersion] (13x13 = 169
-// connections) and verifies the negotiated version is min(N, M), with the
-// version-gated handshake state (auth digest, strong checksum, varint
-// file-list flags, mux writer presence) that follows from it.
+// TestVersionMatrix_Negotiated connects client@vN to server@vM for every pair in [MinProtocolVersion..CurrentProtocolVersion] (13x13 = 169 connections) and verifies the negotiated version is min(N, M), with the version-gated handshake state (auth digest, strong checksum, varint file-list flags, mux writer presence) that follows from it.
 func TestVersionMatrix_Negotiated(t *testing.T) {
 	servers := make([]int, 0, protocol.CurrentProtocolVersion-protocol.MinProtocolVersion+1)
 	serverFor := make(map[int]*Server)
@@ -60,7 +59,7 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 				}()
 				defer clientEnd.Close()
 
-				sess, err := pinnedVersionClient(n).Connect(clientEnd)
+				sess, err := pinnedSession(n, clientEnd)
 				if err != nil {
 					t.Fatalf("Connect: %v", err)
 				}
@@ -72,8 +71,7 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 				if sess.version != want {
 					t.Errorf("version = %d, want %d (min of %d and %d)", sess.version, want, n, m)
 				}
-				// both sides advertise the same digest list in the same
-				// order, so the client's first entry always wins
+				// both sides advertise the same digest list in the same order, so the client's first entry always wins
 				if sess.digest != "md5" {
 					t.Errorf("digest = %q, want md5", sess.digest)
 				}
@@ -87,8 +85,7 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 				if sess.varintFlist != (want >= 30) {
 					t.Errorf("varintFlist = %v, want %v", sess.varintFlist, want >= 30)
 				}
-				// the client's output is raw below proto 30, muxed from
-				// there on (the daemon's output is muxed on every version)
+				// the client's output is raw below proto 30, muxed from there on (the daemon's output is muxed on every version)
 				if (sess.mw != nil) != (want >= 30) {
 					t.Errorf("mux writer present = %v, want %v", sess.mw != nil, want >= 30)
 				}
@@ -102,8 +99,7 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 		}
 	}
 
-	// drain every server-side goroutine: closing the client end unblocks
-	// the selector loop, so all of them must exit
+	// drain every server-side goroutine: closing the client end unblocks the selector loop, so all of them must exit
 	for i := 0; i < total; i++ {
 		select {
 		case serr := <-doneChs:
@@ -114,12 +110,7 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 	}
 }
 
-// TestVersionCompatFlags pins both sides to the same version across the
-// full supported range and checks the negotiated compat flag state.  Below
-// proto 30 the compat flags exchange does not exist at all (the client
-// sends no -e argument and the daemon writes no flags); from 30 on the
-// client's client_info (.fxCv) intersects the server's capabilities to
-// exactly f, x, C, and v.
+// TestVersionCompatFlags pins both sides to the same version across the full supported range and checks the negotiated compat flag state.  Below proto 30 the compat flags exchange does not exist at all (the client sends no -e argument and the daemon writes no flags); from 30 on the client's client_info (.fxCv) intersects the server's capabilities to exactly f, x, C, and v.
 func TestVersionCompatFlags(t *testing.T) {
 	const wantFlags = protocol.CompatSafeFlist |
 		protocol.CompatAvoidXattrOptim |
@@ -138,7 +129,7 @@ func TestVersionCompatFlags(t *testing.T) {
 			}()
 			defer clientEnd.Close()
 
-			sess, err := pinnedVersionClient(v).Connect(clientEnd)
+			sess, err := pinnedSession(v, clientEnd)
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
@@ -147,9 +138,9 @@ func TestVersionCompatFlags(t *testing.T) {
 				if sess.compatFlags != 0 {
 					t.Errorf("compatFlags = 0x%x, want 0 (no exchange below proto 30)", sess.compatFlags)
 				}
-				if sess.varintFlist || sess.seedFix || sess.id0Names {
-					t.Errorf("varintFlist=%v seedFix=%v id0Names=%v, want all false below proto 30",
-						sess.varintFlist, sess.seedFix, sess.id0Names)
+				if sess.varintFlist || sess.id0Names {
+					t.Errorf("varintFlist=%v id0Names=%v, want both false below proto 30",
+						sess.varintFlist, sess.id0Names)
 				}
 			} else {
 				if sess.compatFlags != wantFlags {
@@ -159,8 +150,8 @@ func TestVersionCompatFlags(t *testing.T) {
 				if !sess.varintFlist {
 					t.Error("varintFlist = false, want true (v negotiated)")
 				}
-				if !sess.seedFix {
-					t.Error("seedFix = false, want true (C negotiated)")
+				if sess.compatFlags&protocol.CompatChksumSeedFix == 0 {
+					t.Error("CF_CHKSUM_SEED_FIX missing, want it (C negotiated)")
 				}
 				if sess.id0Names {
 					t.Error("id0Names = true, want false (u not in client_info)")
@@ -178,9 +169,7 @@ func TestVersionCompatFlags(t *testing.T) {
 	}
 }
 
-// TestVersionSelectorWire pins the selector encoding at each of its gates
-// (iflags from 29, compressed NDX from 30) and round-trips each form
-// through ReadSelector:
+// TestVersionSelectorWire pins the selector encoding at each of its gates (iflags from 29, compressed NDX from 30) and round-trips each form through ReadSelector:
 //
 //	ndx 0, ITEM_TRANSFER|ITEM_MISSING_DATA (0x18000):
 //	  proto 20-28: 00 00 00 00                 (int32 ndx, no iflags field)
@@ -204,10 +193,11 @@ func TestVersionSelectorWire(t *testing.T) {
 		{29, []byte{0, 0, 0, 0, 0x00, 0x80}, []byte{0xff, 0xff, 0xff, 0xff}},
 		{30, []byte{0x01, 0x00, 0x80}, []byte{0x00}},
 		{32, []byte{0x01, 0x00, 0x80}, []byte{0x00}},
+		{33, []byte{0x01, 0x00, 0x80}, []byte{0x00}},
 	} {
 		t.Run(strconv.Itoa(tc.version), func(t *testing.T) {
 			var buf bytes.Buffer
-			if err := protocol.WriteSelector(&buf, protocol.NewNdxState(), tc.version,
+			if err := protocol.WriteSelector(&buf, &protocol.NdxState{}, tc.version,
 				&protocol.Selector{Ndx: 0, Iflags: wantIflags}); err != nil {
 				t.Fatalf("WriteSelector: %v", err)
 			}
@@ -216,18 +206,14 @@ func TestVersionSelectorWire(t *testing.T) {
 			}
 
 			// round-trip
-			got, err := protocol.ReadSelector(bytes.NewReader(buf.Bytes()), protocol.NewNdxState(), tc.version)
+			got, err := protocol.ReadSelector(bytes.NewReader(buf.Bytes()), &protocol.NdxState{}, tc.version)
 			if err != nil {
 				t.Fatalf("ReadSelector: %v", err)
 			}
 			if got.Ndx != 0 {
 				t.Errorf("round-trip ndx = %d, want 0", got.Ndx)
 			}
-			// the iflags field is a 16-bit shortint, so the round-tripped
-			// value is the truncation of what was sent (ITEM_MISSING_DATA,
-			// bit 16, does not survive -- the same read_shortint
-			// truncation upstream performs); below proto 29 the field is
-			// absent and the reader fills in the same default
+			// the iflags field is a 16-bit shortint, so the round-tripped value is the truncation of what was sent (ITEM_MISSING_DATA, bit 16, does not survive -- the same read_shortint truncation upstream performs); below proto 29 the field is absent and the reader fills in the same default
 			var iflags32 int32 = wantIflags
 			wantRoundTrip := int(uint16(iflags32))
 			if tc.version < 29 {
@@ -238,8 +224,8 @@ func TestVersionSelectorWire(t *testing.T) {
 			}
 
 			buf.Reset()
-			if err := protocol.WriteSelector(&buf, protocol.NewNdxState(), tc.version,
-				&protocol.Selector{Ndx: protocol.NDxDone}); err != nil {
+			if err := protocol.WriteSelector(&buf, &protocol.NdxState{}, tc.version,
+				&protocol.Selector{Ndx: protocol.NdxDone}); err != nil {
 				t.Fatalf("WriteSelector(NDX_DONE): %v", err)
 			}
 			if !bytes.Equal(buf.Bytes(), tc.wantDone) {
@@ -249,12 +235,7 @@ func TestVersionSelectorWire(t *testing.T) {
 	}
 }
 
-// TestVersionFlistEntryWire pins the wire bytes of one regular file entry
-// at each of the gates its layout crosses (the xflags width at 28, the
-// size and mtime encodings at 30, the mod_nsec field at 31).  The expected
-// byte sequences below are the upstream wire formats
-// pinned per version group (xflags, name, size, mtime, mod_nsec, mode,
-// uid, gid in order; dev/ino for pre-28 regular files at the end):
+// TestVersionFlistEntryWire pins the wire bytes of one regular file entry at each of the gates its layout crosses (the xflags width at 28, the size and mtime encodings at 30, the mod_nsec field at 31).  The expected byte sequences below are the upstream wire formats pinned per version group (xflags, name, size, mtime, mod_nsec, mode, uid, gid in order; dev/ino for pre-28 regular files at the end):
 //
 //	proto 20-27: 01 05 61 2e 74 78 74 | 05 00 00 00 | 00 f1 53 65 |
 //	             a4 81 00 00 | 0c 00 00 00 | 22 00 00 00 |
@@ -320,11 +301,8 @@ func TestVersionFlistEntryWire(t *testing.T) {
 			},
 		},
 		{
-			// proto 31+ sets XMIT_MOD_NSEC (bit 13), promoting the
-			// xflags to a 2-byte shortint (low byte gaining
-			// XMIT_EXTENDED_FLAGS), with the nsec varint between
-			// mtime and mode
-			[]int{31, 32},
+			// proto 31+ sets XMIT_MOD_NSEC (bit 13), promoting the xflags to a 2-byte shortint (low byte gaining XMIT_EXTENDED_FLAGS), with the nsec varint between mtime and mode
+			[]int{31, 32, 33},
 			[]byte{
 				0x04, 0x20,
 				0x05, 'a', '.', 't', 'x', 't',
@@ -351,11 +329,7 @@ func TestVersionFlistEntryWire(t *testing.T) {
 		}
 	}
 
-	// the 28-29 hard-link gate: Nlink > 1 sets XMIT_HLINKED (bit 9, high
-	// byte 0x02, gaining XMIT_EXTENDED_FLAGS) only in proto 28-29; below
-	// 28 regular files carry the dev/ino longints unconditionally with no
-	// flag, and from 30 on the encoding moves to the back-reference form
-	// (no flag on an entry without HlinkNdx)
+	// the 28-29 hard-link gate: Nlink > 1 sets XMIT_HLINKED (bit 9, high byte 0x02, gaining XMIT_EXTENDED_FLAGS) only in proto 28-29; below 28 regular files carry the dev/ino longints unconditionally with no flag, and from 30 on the encoding moves to the back-reference form (no flag on an entry without HlinkNdx)
 	hlinked := *entry
 	hlinked.Nlink = 2
 	hlinked.Dev = 7
@@ -417,9 +391,7 @@ func TestVersionFlistEntryWire(t *testing.T) {
 		})
 	}
 
-	// the varint end-marker gate: CF_VARINT_FLIST_FLAGS encodes the
-	// end-of-list marker as varint 0 plus a varint io_error (two 0x00
-	// bytes); without the flag it is a single 0x00 byte
+	// the varint end-marker gate: CF_VARINT_FLIST_FLAGS encodes the end-of-list marker as varint 0 plus a varint io_error (two 0x00 bytes); without the flag it is a single 0x00 byte
 	for _, tc := range []struct {
 		name   string
 		varint bool
@@ -430,8 +402,8 @@ func TestVersionFlistEntryWire(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			w := protocol.NewFlistWriter(&buf, 32, tc.varint)
-			if err := w.WriteEndMarker(); err != nil {
+			w := protocol.NewFlistWriter(&buf, 33, tc.varint)
+			if err := w.WriteEndMarker(0); err != nil {
 				t.Fatalf("WriteEndMarker: %v", err)
 			}
 			if !bytes.Equal(buf.Bytes(), tc.want) {
@@ -441,12 +413,7 @@ func TestVersionFlistEntryWire(t *testing.T) {
 	}
 }
 
-// TestVersionFlistRoundTrip walks a small representative file list (top
-// directory, regular files with a same-mode reuse, a symlink) through
-// FlistWriter and back through FlistReader on every supported protocol
-// version, checking that the delta encoding round-trips and that the
-// version-gated fields (mod_nsec from 31, hard-link dev/ino below 30,
-// varint xflags from 30) behave as the gates require.
+// TestVersionFlistRoundTrip walks a small representative file list (top directory, regular files with a same-mode reuse, a symlink) through FlistWriter and back through FlistReader on every supported protocol version, checking that the delta encoding round-trips and that the version-gated fields (mod_nsec from 31, hard-link dev/ino below 30, varint xflags from 30) behave as the gates require.
 func TestVersionFlistRoundTrip(t *testing.T) {
 	entries := []*protocol.FlistEntry{
 		{Name: ".", Mode: 0o040755, TopDir: true},
@@ -472,7 +439,7 @@ func TestVersionFlistRoundTrip(t *testing.T) {
 			if err := w.WriteIDLists(); err != nil {
 				t.Fatalf("WriteIDLists: %v", err)
 			}
-			if err := w.WriteEndMarker(); err != nil {
+			if err := w.WriteEndMarker(0); err != nil {
 				t.Fatalf("WriteEndMarker: %v", err)
 			}
 
@@ -507,9 +474,7 @@ func TestVersionFlistRoundTrip(t *testing.T) {
 				if got.LinkTarget != want.LinkTarget {
 					t.Errorf("entry %d link target = %q, want %q", i, got.LinkTarget, want.LinkTarget)
 				}
-				// hard-link identity: transmitted as dev/ino below proto
-				// 30 (flagged at 28-29, unconditional below 28 for regular
-				// files), replaced by the back-reference encoding from 30
+				// hard-link identity: transmitted as dev/ino below proto 30 (flagged at 28-29, unconditional below 28 for regular files), replaced by the back-reference encoding from 30
 				if v < 30 && want.Nlink > 1 {
 					if got.Dev != want.Dev || got.Ino != want.Ino {
 						t.Errorf("entry %d dev/ino = %d/%d, want %d/%d", i, got.Dev, got.Ino, want.Dev, want.Ino)
@@ -524,13 +489,7 @@ func TestVersionFlistRoundTrip(t *testing.T) {
 	}
 }
 
-// TestVersionFallback_ModNsec checks the end-to-end fallback for the
-// nanosecond timestamp feature: a file whose mtime has a nanosecond
-// component arrives intact on proto 31 and later, and the sub-second
-// component is dropped (the seconds are kept) when the connection
-// negotiates proto 30, where XMIT_MOD_NSEC does not exist.  The file
-// content is pulled in full on both paths to confirm the transfer itself
-// is unaffected by the dropped field.
+// TestVersionFallback_ModNsec checks the end-to-end fallback for the nanosecond timestamp feature: a file whose mtime has a nanosecond component arrives intact on proto 31 and later, and the sub-second component is dropped (the seconds are kept) when the connection negotiates proto 30, where XMIT_MOD_NSEC does not exist.  The file content is pulled in full on both paths to confirm the transfer itself is unaffected by the dropped field.
 func TestVersionFallback_ModNsec(t *testing.T) {
 	const wantNsec = 123456789
 	m := fstest.MapFS{
@@ -551,19 +510,10 @@ func TestVersionFallback_ModNsec(t *testing.T) {
 				t.Fatalf("NewServer: %v", err)
 			}
 			s.Greeting = protocol.Greeting{Version: tc.version, SubProtocol: 0, Digests: protocol.SupportedDigests()}
-			serverEnd, clientEnd := BufPipe()
-			doneCh := make(chan error, 1)
-			go func() {
-				defer serverEnd.Close()
-				doneCh <- s.HandleConnection(serverEnd)
-			}()
-			defer clientEnd.Close()
-
-			sess, err := pinnedVersionClient(tc.version).Connect(clientEnd)
-			if err != nil {
-				t.Fatalf("Connect: %v", err)
-			}
-			f, err := sess.Open("file.txt")
+			dial, _ := dialServer(t, s)
+			c := pinnedVersionClient(tc.version)
+			c.Dial = dial
+			f, err := c.Open("file.txt")
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -586,12 +536,20 @@ func TestVersionFallback_ModNsec(t *testing.T) {
 				t.Errorf("ModTime().Nanosecond() = %d, want %d (proto %d)", got.Nanosecond(), tc.wantNsec, tc.version)
 			}
 
-			select {
-			case serr := <-doneCh:
-				t.Logf("server returned: %v", serr)
-			case <-time.After(10 * time.Second):
-				t.Fatal("server did not exit")
-			}
 		})
+	}
+}
+
+// testModuleFS is a small module for the version matrix.
+func testModuleFS() fstest.MapFS {
+	return fstest.MapFS{
+		"hello.txt": &fstest.MapFile{
+			Data: []byte("hello, daemon"),
+			Mode: 0o644,
+		},
+		"sub/inner.txt": &fstest.MapFile{
+			Data: []byte("inner"),
+			Mode: 0o600,
+		},
 	}
 }

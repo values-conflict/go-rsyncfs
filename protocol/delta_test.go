@@ -53,7 +53,7 @@ func TestDeltaWriter_ReadToken(t *testing.T) {
 			t.Errorf("got %q, want %q", data, "hello")
 		}
 
-		// End marker.
+		// end marker
 		_, _, isEnd, err = dr.ReadToken()
 		if err != nil || !isEnd {
 			t.Fatalf("expected end, got err=%v, isEnd=%v", err, isEnd)
@@ -107,31 +107,31 @@ func TestDeltaWriter_ReadToken(t *testing.T) {
 
 		dr := NewDeltaReader(&buf)
 
-		// Read literal "hello".
+		// read literal "hello"
 		data, _, isEnd, err := dr.ReadToken()
 		if err != nil || isEnd || !bytes.Equal(data, []byte("hello")) {
 			t.Fatalf("literal: err=%v, isEnd=%v, data=%q", err, isEnd, data)
 		}
 
-		// Read match 0.
+		// read match 0
 		data, blockIdx, isEnd, err := dr.ReadToken()
 		if err != nil || isEnd || data != nil || blockIdx != 0 {
 			t.Fatalf("match 0: err=%v, isEnd=%v, data=%v, blockIdx=%d", err, isEnd, data, blockIdx)
 		}
 
-		// Read match 1.
+		// read match 1
 		data, blockIdx, isEnd, err = dr.ReadToken()
 		if err != nil || isEnd || data != nil || blockIdx != 1 {
 			t.Fatalf("match 1: err=%v, isEnd=%v, data=%v, blockIdx=%d", err, isEnd, data, blockIdx)
 		}
 
-		// Read literal "world".
+		// read literal "world"
 		data, _, isEnd, err = dr.ReadToken()
 		if err != nil || isEnd || !bytes.Equal(data, []byte("world")) {
 			t.Fatalf("literal: err=%v, isEnd=%v, data=%q", err, isEnd, data)
 		}
 
-		// Read end.
+		// read end
 		_, _, isEnd, err = dr.ReadToken()
 		if err != nil || !isEnd {
 			t.Fatalf("end: err=%v, isEnd=%v", err, isEnd)
@@ -139,7 +139,7 @@ func TestDeltaWriter_ReadToken(t *testing.T) {
 	})
 
 	t.Run("match block 0", func(t *testing.T) {
-		// Verify wire format: match(0) = int32(-(0+1)) = int32(-1) = 0xFFFFFFFF
+		// verify wire format: match(0) = int32(-(0+1)) = int32(-1) = 0xFFFFFFFF
 		var buf bytes.Buffer
 		dw := NewDeltaWriter(&buf)
 		if err := dw.WriteMatch(0); err != nil {
@@ -183,7 +183,7 @@ func TestDeltaWriter_ReadToken(t *testing.T) {
 }
 
 func TestDeltaWriter_LargeLiteral(t *testing.T) {
-	// Literal larger than deltaChunkSize should be split into multiple tokens.
+	// literal larger than deltaChunkSize should be split into multiple tokens
 	data := make([]byte, deltaChunkSize+1000)
 	for i := range data {
 		data[i] = byte(i % 256)
@@ -217,7 +217,7 @@ func TestDeltaWriter_LargeLiteral(t *testing.T) {
 }
 
 func TestDeltaWriter_LiteralExactlyChunkSize(t *testing.T) {
-	// Literal exactly at deltaChunkSize should produce a single token.
+	// literal exactly at deltaChunkSize should produce a single token
 	data := make([]byte, deltaChunkSize)
 	for i := range data {
 		data[i] = byte(i % 256)
@@ -244,7 +244,7 @@ func TestDeltaWriter_LiteralExactlyChunkSize(t *testing.T) {
 		t.Errorf("got %d bytes, want %d", len(chunk), len(data))
 	}
 
-	// Should be followed by end.
+	// should be followed by end
 	_, _, isEnd, err = dr.ReadToken()
 	if err != nil || !isEnd {
 		t.Fatalf("expected end, got err=%v, isEnd=%v", err, isEnd)
@@ -261,7 +261,7 @@ func TestDeltaWriter_EmptyLiteral(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Should just have the end marker.
+	// should just have the end marker
 	wire := buf.Bytes()
 	if len(wire) != 4 {
 		t.Errorf("expected 4 bytes (end marker only), got %d", len(wire))
@@ -331,7 +331,7 @@ func TestWriteDeltaStream(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify wire format manually.
+	// verify wire format manually
 	wire := buf.Bytes()
 	// Token 1: literal "abc" -> int32(3) + "abc"
 	if len(wire) < 7 {
@@ -356,7 +356,7 @@ func TestWriteDeltaStream(t *testing.T) {
 }
 
 func TestDeltaStream_FullRoundTrip(t *testing.T) {
-	// Test through net.Pipe to verify no buffering issues.
+	// test through net.Pipe to verify no buffering issues
 	serverConn, clientConn := net.Pipe()
 
 	go func() {
@@ -381,31 +381,31 @@ func TestDeltaStream_FullRoundTrip(t *testing.T) {
 
 	dr := NewDeltaReader(clientConn)
 
-	// Read literal "prefix".
+	// read literal "prefix"
 	data, _, isEnd, err := dr.ReadToken()
 	if err != nil || isEnd || !bytes.Equal(data, []byte("prefix")) {
 		t.Fatalf("literal: err=%v, isEnd=%v, data=%q", err, isEnd, data)
 	}
 
-	// Read match 0.
+	// read match 0
 	data, blockIdx, isEnd, err := dr.ReadToken()
 	if err != nil || isEnd || data != nil || blockIdx != 0 {
 		t.Fatalf("match 0: err=%v, isEnd=%v, data=%v, blockIdx=%d", err, isEnd, data, blockIdx)
 	}
 
-	// Read match 1.
+	// read match 1
 	data, blockIdx, isEnd, err = dr.ReadToken()
 	if err != nil || isEnd || data != nil || blockIdx != 1 {
 		t.Fatalf("match 1: err=%v, isEnd=%v, data=%v, blockIdx=%d", err, isEnd, data, blockIdx)
 	}
 
-	// Read literal "suffix".
+	// read literal "suffix"
 	data, _, isEnd, err = dr.ReadToken()
 	if err != nil || isEnd || !bytes.Equal(data, []byte("suffix")) {
 		t.Fatalf("literal: err=%v, isEnd=%v, data=%q", err, isEnd, data)
 	}
 
-	// Read end.
+	// read end
 	_, _, isEnd, err = dr.ReadToken()
 	if err != nil || !isEnd {
 		t.Fatalf("end: err=%v, isEnd=%v", err, isEnd)
@@ -415,7 +415,7 @@ func TestDeltaStream_FullRoundTrip(t *testing.T) {
 }
 
 func TestDeltaReader_Truncated(t *testing.T) {
-	// Truncated literal: header says 10 bytes but only 5 provided.
+	// truncated literal: header says 10 bytes but only 5 provided
 	var buf bytes.Buffer
 	buf.Write([]byte{10, 0, 0, 0})   // literal length = 10
 	buf.Write([]byte{1, 2, 3, 4, 5}) // only 5 bytes
@@ -428,7 +428,7 @@ func TestDeltaReader_Truncated(t *testing.T) {
 }
 
 func TestDeltaReader_TruncatedHeader(t *testing.T) {
-	// Truncated token header.
+	// truncated token header
 	dr := NewDeltaReader(bytes.NewReader([]byte{1, 2, 3}))
 	_, _, _, err := dr.ReadToken()
 	if !bytes.Contains([]byte(err.Error()), []byte("unexpected EOF")) {

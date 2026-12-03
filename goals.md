@@ -13,7 +13,7 @@ The highest level ideal is pure filesystem isomorphism -- `rsync://` protocol be
 
 ## Protocol Support
 
-- Support all protocol versions that upstream `rsync` currently supports (`MIN_PROTOCOL_VERSION` **20** through current `PROTOCOL_VERSION` **32**, with forward-compatibility headroom to `MAX_PROTOCOL_VERSION` **40**)
+- Support all protocol versions that upstream `rsync` currently supports (`MIN_PROTOCOL_VERSION` **20** through current `PROTOCOL_VERSION` **33**, with forward-compatibility headroom to `MAX_PROTOCOL_VERSION` **40**)
 - Optionally, a specific protocol version can be pinned on the struct (especially useful for testing compatibility against specific versions)
 
 ## Transport Model
@@ -51,18 +51,18 @@ Authentication and access control are **optional features provided via callbacks
 
 ### Client Side
 
-`Client` is a plain config struct -- construct directly with `&Client{...}`. Zero-value fields use sensible defaults applied lazily during `Connect()` or `OpenRoot()`.
+`Client` is a plain config struct -- construct directly with `&Client{...}`. Zero-value fields use sensible defaults. It is itself the `io/fs.FS`, holding no connection state, so one value serves concurrent callers.
 
 It should be possible to:
 
-1. Specify a specific module name (the common case -- connect to one module)
+1. Specify a specific module name (the common case -- one module)
 2. Use "root" mode where modules become top-level directories and any of them can be browsed from the same `FS` instance
 
-`Client.Connect()` accepts an `io.ReadWriter` for the connection.  If `rw` is nil and `ConnectFunc` is set, `ConnectFunc` is called with the configured module name to create the connection automatically.
+The caller supplies `Client.Dial`, which opens a connection to the daemon for one operation; the library closes it when the operation is over.
 
 In root mode, there should be some way to present each module's "comment" value inside the filesystem representation.  Exact shape for now is `.<module>\t<comment>` as a symlink pointing to `<module>`.
 
-**Connection model constraint:** The server closes the connection after `#list` (verified against upstream -- the child process calls `_exit()` immediately after `send_listing()`).  This means root mode cannot use a single persistent connection.  Each `#list` call (root `ls`) and each module access requires its own dedicated connection.  The `Session` in root mode is a config holder, not a live connection.
+**Connection model constraint:** The rsync protocol is one batch session per connection, and the server closes the connection after `#list` (verified against upstream -- the child process calls `_exit()` immediately after `send_listing()`).  Each operation therefore requires its own dedicated connection, and should ask the daemon only for what it needs.
 
 ### Server Side
 

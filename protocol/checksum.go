@@ -4,109 +4,101 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 
 	"golang.org/x/crypto/md4"
 )
 
-// Checksum1 computes the rsync rolling checksum (Adler-32-inspired).
-// Returns a uint32 with s1 in the low 16 bits and s2 in the high 16 bits.
-// CHAR_OFFSET is 0 in upstream, so no offset is added.
-// Source: .upstream/checksum.c:308-317, `uint32 get_checksum1(char *buf1, int32 len)`.
+// Checksum1 computes the rsync rolling checksum (Adler-32-inspired), returning s1 in the low 16 bits and s2 in the high 16 bits.  Bytes are summed as *signed* values, and CHAR_OFFSET is 0 upstream, so no offset is added.
+//
+// Source: .upstream/checksum.c:303-318, `uint32 get_checksum1(char *buf1, int32 len) ... }`.
 func Checksum1(data []byte) uint32 {
-	s1, s2 := uint32(0), uint32(0)
-
-	// process 4 bytes at a time
-	i := 0
-	for i <= len(data)-4 {
-		s2 += 4*(s1+uint32(data[i])) + 3*uint32(data[i+1]) + 2*uint32(data[i+2]) + uint32(data[i+3])
-		s1 += uint32(data[i]) + uint32(data[i+1]) + uint32(data[i+2]) + uint32(data[i+3])
-		i += 4
-	}
-	for ; i < len(data); i++ {
-		s1 += uint32(data[i])
+	var s1, s2 uint32
+	for _, b := range data {
+		s1 += uint32(int8(b))
 		s2 += s1
 	}
-
-	return (s1 & 0xffff) | (s2 << 16)
+	return s1&0xffff | s2<<16
 }
 
-// Checksum2 computes the strong hash with the checksum seed.  The seed is a 4-byte little-endian value mixed into the digest only when non-zero.  For MD4 the seed is always appended after the data (hash(data || seed)); for MD5 the seedFix flag (CF_CHKSUM_SEED_FIX negotiated) controls the order: true prepends the seed (hash(seed || data)), false appends it (hash(data || seed)).  Returns the first s2Length bytes of the digest.
+// legacyMD4Version is the first protocol whose MD4 is computed correctly; see [legacyMD4].
+const legacyMD4Version = 27
+
+// Checksum2 computes the strong block checksum with the checksum seed, returning the first s2Length bytes of the digest.  The seed is a 4-byte little-endian value mixed into the digest only when non-zero.  For MD4 the seed is always appended after the data (hash(data || seed)), and below protocol 27 the MD4 itself is upstream's legacy variant.  For MD5 the seedFix flag (CF_CHKSUM_SEED_FIX negotiated) controls the order: true prepends the seed (hash(seed || data)), false appends it (hash(data || seed)).
 //
 // Supported digest names: "md4", "md5".
+//
 // Source: .upstream/checksum.c, `void get_checksum2(char *buf, int32 len, char *sum)` -- the MD4 path copies data into a scratch buffer and appends the seed in place, so it is always data-then-seed regardless of proper_seed_order; only the MD5 path branches on it.
-func Checksum2(data []byte, digest string, s2Length int, seed int32, seedFix bool) []byte {
-	var result []byte
-	var seedBuf [4]byte
+func Checksum2(data []byte, digest string, version, s2Length int, seed int32, seedFix bool) []byte {
+	var seedBytes []byte
 	if seed != 0 {
-		binary.LittleEndian.PutUint32(seedBuf[:], uint32(seed))
+		seedBytes = binary.LittleEndian.AppendUint32(nil, uint32(seed))
 	}
+	before, after := []byte(nil), seedBytes
 
+	var h hash.Hash
 	switch digest {
 	case "md4":
-		h := md4.New()
-		h.Write(data)
-		if seed != 0 {
-			h.Write(seedBuf[:])
+		if version < legacyMD4Version {
+			h = newLegacyMD4()
+		} else {
+			h = md4.New()
 		}
-		result = h.Sum(nil)
-
 	case "md5":
-		h := md5.New()
-		if seed != 0 && seedFix {
-			h.Write(seedBuf[:])
+		if seedFix {
+			before, after = seedBytes, nil
 		}
-		h.Write(data)
-		if seed != 0 && !seedFix {
-			h.Write(seedBuf[:])
-		}
-		result = h.Sum(nil)
-
+		h = md5.New()
 	default:
-		// unsupported digest -- return nil
+		// unsupported digest
 		return nil
 	}
-
-	if s2Length < len(result) {
-		return result[:s2Length]
-	}
-	return result
+	h.Write(before)
+	h.Write(data)
+	h.Write(after)
+	return truncate(h.Sum(nil), s2Length)
 }
 
-// FileChecksum computes the whole-file transfer checksum that the sender
-// appends after each delta.  The receiver rebuilds the file, feeds it
-// through its own streaming sum, and compares -- so this must mirror the
-// receiver's sum_init/sum_update/sum_end for the negotiated protocol
-// version.  From proto 30 on the streaming sum ignores the seed (plain
-// digest of the content); below that the legacy MD4 streaming sum feeds
-// the seed into the context first, so the digest is MD4(seed || data).
+// truncate returns at most the first n bytes of sum.
+func truncate(sum []byte, n int) []byte {
+	return sum[:min(n, len(sum))]
+}
+
+// NewFileHash returns the streaming form of the whole-file transfer checksum the sender appends after each delta.  The receiver rebuilds the file, feeds it through this, and compares, so it mirrors upstream's sum_init/sum_update/sum_end for the negotiated protocol version.  From proto 30 on it ignores the seed (a plain digest of the content).  Below that the MD4 context is always fed the seed first (even a zero one), so the digest is MD4(seed || data), and below protocol 27 it is upstream's legacy MD4 variant.
 //
 // Supported digest names: "md4", "md5" (only md4 applies below proto 30).
-// Source: .upstream/checksum.c, `void sum_init(int seed)` in v3.1.x (the
-// pre-proto-30 branch seeds the MD4 context before any data is fed in).
-func FileChecksum(data []byte, digest string, version int, seed int32) []byte {
-	var seedBuf [4]byte
-	if seed != 0 {
-		binary.LittleEndian.PutUint32(seedBuf[:], uint32(seed))
-	}
-
+//
+// Source: .upstream/checksum.c, `int sum_init(struct name_num_item *nni, int seed)` -- the CSUM_MD4_OLD, CSUM_MD4_BUSTED, and CSUM_MD4_ARCHAIC cases feed the seed in.
+func NewFileHash(digest string, version int, seed int32) (hash.Hash, error) {
+	var h hash.Hash
 	switch digest {
 	case "md4":
-		h := md4.New()
-		if version < 30 && seed != 0 {
-			h.Write(seedBuf[:])
+		if version < legacyMD4Version {
+			h = newLegacyMD4()
+		} else {
+			h = md4.New()
 		}
-		h.Write(data)
-		return h.Sum(nil)
+		if version < 30 {
+			h.Write(binary.LittleEndian.AppendUint32(nil, uint32(seed)))
+		}
 	case "md5":
-		h := md5.New()
-		h.Write(data)
-		return h.Sum(nil)
+		h = md5.New()
 	default:
-		// unsupported digest -- return nil
+		return nil, fmt.Errorf("checksum %q not supported", digest)
+	}
+	return h, nil
+}
+
+// FileChecksum is the [NewFileHash] digest of data, or nil for an unsupported digest.
+func FileChecksum(data []byte, digest string, version int, seed int32) []byte {
+	h, err := NewFileHash(digest, version, seed)
+	if err != nil {
 		return nil
 	}
+	h.Write(data)
+	return h.Sum(nil)
 }
 
 // SupportedDigests returns the list of checksum algorithms this library supports,
@@ -127,7 +119,7 @@ type SumHead struct {
 // WriteSumHead writes the SumHead to w in wire format.
 // For proto >= 27, all four fields are written (16 bytes).
 // For proto < 27, s2length is omitted (12 bytes: count, blength, remainder).
-// Source: .upstream/io.c:2257-2269, `void write_sum_head(int f, struct sum_struct *sum)`.
+// Source: .upstream/io.c:2302, `void write_sum_head(int f, struct sum_struct *sum)`.
 func WriteSumHead(w io.Writer, sh SumHead, version int) error {
 	var b [16]byte
 	binary.LittleEndian.PutUint32(b[0:4], uint32(sh.Count))
@@ -160,7 +152,7 @@ const MaxStrongHashLength = 16
 // For proto >= 27, reads all four fields (16 bytes).
 // For proto < 27, reads count, blength, remainder (12 bytes); s2length is set to 0.
 //
-// Source: .upstream/io.c:2195-2253, `void read_sum_head(int f, struct sum_struct *sum)`.
+// Source: .upstream/io.c:2240, `void read_sum_head(int f, struct sum_struct *sum)`.
 func ReadSumHead(r io.Reader, version int) (SumHead, error) {
 	var b [16]byte
 	n := 12
@@ -191,14 +183,16 @@ func ReadSumHead(r io.Reader, version int) (SumHead, error) {
 	if sh.Count > 0 && sh.BLength == 0 {
 		return SumHead{}, fmt.Errorf("invalid zero block length")
 	}
-	// the blocks describe the file's contents, and a file length is a
-	// varlong30 (int32) -- count*blength past that would overflow any
-	// downstream arithmetic on the product
+	// the blocks describe the file's contents, and a file length is a varlong30 (int32) -- count*blength past that would overflow any downstream arithmetic on the product
 	if sh.BLength > 0 && sh.Count > math.MaxInt32/sh.BLength {
 		return SumHead{}, fmt.Errorf("invalid checksum count %d (count*block length exceeds a file length)", sh.Count)
 	}
 	if version >= 27 && (sh.S2Length < 0 || sh.S2Length > MaxStrongHashLength) {
 		return SumHead{}, fmt.Errorf("invalid checksum length %d", sh.S2Length)
+	}
+
+	if sh.Remainder < 0 || sh.Remainder > sh.BLength {
+		return SumHead{}, fmt.Errorf("invalid remainder length %d", sh.Remainder)
 	}
 
 	return sh, nil

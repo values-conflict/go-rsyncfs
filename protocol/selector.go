@@ -4,7 +4,7 @@ import "io"
 
 // Selector is a file transfer request sent by the generator.
 type Selector struct {
-	Ndx       int32  // file list index (NDxDone = -1)
+	Ndx       int32  // file list index (NdxDone = -1)
 	Iflags    int    // item flags (proto >= 29; for older, defaults to ItemTransfer|ItemMissingData)
 	BasisType byte   // if ItemBasisTypeFollows set in Iflags
 	Xname     string // if ItemXnameFollows set in Iflags

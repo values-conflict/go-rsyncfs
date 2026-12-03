@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test proto-cleared-dirflist_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Skipped port: upstream testsuite test proto-cleared-dirflist_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // The upstream test: under inc_recurse, the receiver appends every received directory entry to dir_flist before flist_sort_and_clean() runs; two top-level directories with the SAME name both land there, the dedup pass clear_file()s one, and a sub-flist marker tagged with the cleared dir index used to pass the used-bounds check and dereference the cleared entry's NULL f_name() in the dirname strcmp.  The fix refuses an inactive (!F_IS_ACTIVE) dir slot up front ("refusing flist for cleared dir_ndx N").
 //

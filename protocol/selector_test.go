@@ -57,27 +57,27 @@ func TestSelectorRoundTrip(t *testing.T) {
 		{
 			name:    "proto 30 ndx done",
 			version: 30,
-			sel:     Selector{Ndx: NDxDone},
-			want:    Selector{Ndx: NDxDone, Iflags: ItemTransfer | ItemMissingData}, // default iflags on read
+			sel:     Selector{Ndx: NdxDone},
+			want:    Selector{Ndx: NdxDone, Iflags: ItemTransfer | ItemMissingData}, // default iflags on read
 		},
 		{
 			name:    "proto 28 ndx done",
 			version: 28,
-			sel:     Selector{Ndx: NDxDone},
-			want:    Selector{Ndx: NDxDone, Iflags: ItemTransfer | ItemMissingData}, // default iflags on read
+			sel:     Selector{Ndx: NdxDone},
+			want:    Selector{Ndx: NdxDone, Iflags: ItemTransfer | ItemMissingData}, // default iflags on read
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			ndx := NewNdxState()
+			ndx := &NdxState{}
 
 			if err := WriteSelector(&buf, ndx, tt.version, &tt.sel); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 
-			ndx2 := NewNdxState()
+			ndx2 := &NdxState{}
 			got, err := ReadSelector(&buf, ndx2, tt.version)
 			if err != nil {
 				t.Fatalf("read: %v", err)
@@ -109,7 +109,7 @@ func TestSelectorCompressedNdxState(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	ndx := NewNdxState()
+	ndx := &NdxState{}
 	for _, sel := range sels {
 		if err := WriteSelector(&buf, ndx, 30, sel); err != nil {
 			t.Fatalf("write: %v", err)
@@ -123,7 +123,7 @@ func TestSelectorCompressedNdxState(t *testing.T) {
 	}
 
 	// round-trip through separate NdxState
-	ndx2 := NewNdxState()
+	ndx2 := &NdxState{}
 	for i, want := range sels {
 		got, err := ReadSelector(&buf, ndx2, 30)
 		if err != nil {
@@ -140,10 +140,10 @@ func TestSelectorProtoVersionDifferences(t *testing.T) {
 
 	// proto 28: no iflags on wire, defaults to ItemTransfer|ItemMissingData
 	var buf28 bytes.Buffer
-	if err := WriteSelector(&buf28, NewNdxState(), 28, sel); err != nil {
+	if err := WriteSelector(&buf28, &NdxState{}, 28, sel); err != nil {
 		t.Fatalf("write proto 28: %v", err)
 	}
-	got28, err := ReadSelector(&buf28, NewNdxState(), 28)
+	got28, err := ReadSelector(&buf28, &NdxState{}, 28)
 	if err != nil {
 		t.Fatalf("read proto 28: %v", err)
 	}
@@ -153,10 +153,10 @@ func TestSelectorProtoVersionDifferences(t *testing.T) {
 
 	// proto 29: iflags on wire as uint16 LE
 	var buf29 bytes.Buffer
-	if err := WriteSelector(&buf29, NewNdxState(), 29, sel); err != nil {
+	if err := WriteSelector(&buf29, &NdxState{}, 29, sel); err != nil {
 		t.Fatalf("write proto 29: %v", err)
 	}
-	got29, err := ReadSelector(&buf29, NewNdxState(), 29)
+	got29, err := ReadSelector(&buf29, &NdxState{}, 29)
 	if err != nil {
 		t.Fatalf("read proto 29: %v", err)
 	}
@@ -166,10 +166,10 @@ func TestSelectorProtoVersionDifferences(t *testing.T) {
 
 	// proto 30: compressed NDX + iflags
 	var buf30 bytes.Buffer
-	if err := WriteSelector(&buf30, NewNdxState(), 30, sel); err != nil {
+	if err := WriteSelector(&buf30, &NdxState{}, 30, sel); err != nil {
 		t.Fatalf("write proto 30: %v", err)
 	}
-	got30, err := ReadSelector(&buf30, NewNdxState(), 30)
+	got30, err := ReadSelector(&buf30, &NdxState{}, 30)
 	if err != nil {
 		t.Fatalf("read proto 30: %v", err)
 	}
@@ -180,10 +180,10 @@ func TestSelectorProtoVersionDifferences(t *testing.T) {
 
 func TestSelectorNdxDoneNoIflags(t *testing.T) {
 	// NDX_DONE should not have iflags written (even for proto >= 29)
-	sel := Selector{Ndx: NDxDone}
+	sel := Selector{Ndx: NdxDone}
 
 	var buf bytes.Buffer
-	if err := WriteSelector(&buf, NewNdxState(), 30, &sel); err != nil {
+	if err := WriteSelector(&buf, &NdxState{}, 30, &sel); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -203,11 +203,11 @@ func TestSelectorEmptyXname(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WriteSelector(&buf, NewNdxState(), 30, &sel); err != nil {
+	if err := WriteSelector(&buf, &NdxState{}, 30, &sel); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
-	got, err := ReadSelector(&buf, NewNdxState(), 30)
+	got, err := ReadSelector(&buf, &NdxState{}, 30)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -220,12 +220,12 @@ func TestSelectorTruncatedRead(t *testing.T) {
 	// incomplete wire data should return an error
 	var buf bytes.Buffer
 	// write only NDX (compressed, single byte) but no iflags
-	ndx := NewNdxState()
+	ndx := &NdxState{}
 	if err := ndx.WriteNdx(&buf, 0); err != nil {
 		t.Fatalf("write ndx: %v", err)
 	}
 
-	_, err := ReadSelector(&buf, NewNdxState(), 30)
+	_, err := ReadSelector(&buf, &NdxState{}, 30)
 	if err == nil {
 		t.Error("expected error reading truncated selector")
 	}

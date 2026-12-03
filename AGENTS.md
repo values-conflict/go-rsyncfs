@@ -1,7 +1,7 @@
 Project goals can be found in `goals.md`
 API design (exported surface) is in `api-design.md`
-Implementation plan (tracked tasks) is in `plan.md`
-The plan should be *grounded* by re-reading the goals and api-design.md before every task / session
+The ledger of ported upstream regression tests and the upstream release-update workflow are in `upstream-ports.md`
+Work should be *grounded* by re-reading the goals and api-design.md before every task / session
 
 This repo follows [tianonfmt](https://github.com/values-conflict/tianonfmt) in Cute/Lenient mode throughout -- read the tianonfmt docs before writing any file.
 
@@ -13,6 +13,6 @@ There is a definitive protocol reference in `protocol.md`, verified against the 
 
 `protocol.md` should always read as a current, up-to-date reference for the upstream protocol -- no implementation status notes, no "current scope", no "TODO" callouts.  It describes the protocol, not our progress.
 
-`plan.md` should always read as a current, up-to-date plan -- written as if the plan had always been this way.  The only indicator of progress is crossed-off task/phase titles.  Avoid language like "Implementation note", "changed from plan", "replaced by", "added", "rearchitecture", "Current status", or "Currently" that reads as a retroactive correction.
+`upstream-ports.md` should always read as the current ledger at the pinned upstream version -- which tests are ported, which are skipped, and why, as if that state had always been this way.  Avoid language like "added", "newly ported", "previously skipped", "updated to", or "as of" that reads as a retroactive correction.
 
 For now, we don't care about backwards compatibility for consumers of our API/library -- if an API, description, documentation, etc needs to change, it should just change.  We care about upstream compatibility/correctness above all.

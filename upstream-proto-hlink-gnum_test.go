@@ -1,12 +1,12 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-hlink-gnum_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Port of the upstream testsuite test proto-hlink-gnum_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // What the upstream test catches: with inc_recurse, a non-first hard-link entry carries first_hlink_ndx as its gnum, and a peer can back-reference a gnum that no earlier flist ever declared via XMIT_HLINK_FIRST.  recv_file_entry() only bounds it as [0, ndx_start + used), and the new-node branch in match_gnums() (hlink.c) then hit assert(gnum >= hlink_flist->ndx_start) -- a remotely-reachable abort() of the generator on default (assert-enabled) builds.  The fix replaces the assert with a clean RERR_PROTOCOL; the receiver-side half of the defense is recv_file_entry's bounds check itself ("hard-link reference out of range"), which is the rule this port pins.
 //
-// Role mapping: upstream pushes a crafted sub-flist at a real daemon receiver; we drive hand-written file list wire bytes at protocol.FlistReader, the recv_file_entry equivalent, with hard-link preservation on (the receiver's -H; without it, the abbreviated form is not interpreted at all -- see the FLAG_HLINKED gate ported in proto-hlink-flag-oob).  The reader negotiates a single flat list, so the flat-list collapse of the bound applies: the reference must point at an earlier entry of this list (ndx_start == 1, used == entries so far).  An abbreviated entry whose first_hlink_ndx points past the end of the list is the flat-mode incarnation of the upstream "gnum precedes flist start" attack.
+// Role mapping: upstream pushes a crafted sub-flist at a real daemon receiver; we drive hand-written file list wire bytes at protocol.FlistReader, the recv_file_entry equivalent, with hard-link preservation on (the receiver's -H; without it, the abbreviated form is not interpreted at all -- see the FLAG_HLINKED gate ported in proto-hlink-flag-oob).  The reader reads one list, so the attack is made on the first incremental list (ndx_start == 1), where a reference to 0 names an earlier list in which nothing was declared.
 //
-// Oracle: the crafted entry is refused with "hard-link reference out of range" (a clean error, not a panic, not a silent accept), while the well-formed abbreviated entry that references the declared first-hlink just before it parses cleanly -- proving the reader stayed in sync through the abbreviated form and the bound is the specific thing that fired.  The boundary is pinned on both sides: references to every earlier entry parse, the first past-the-end reference is refused, and a negative one is refused.
+// Oracle: the crafted entry is refused (a clean error, not a panic, not a silent accept), while the well-formed abbreviated entry that references the declared first-hlink parses cleanly -- proving the reader stayed in sync through the abbreviated form and the bound is the specific thing that fired.  The boundary is pinned on both sides: references to the first of the group parse, and a reference past the end, a negative one, one before the list's start, and one to an entry which leads no group are each refused.
 
 import (
 	"bytes"
@@ -29,10 +29,10 @@ func xflagsBytes30(xflags int) []byte {
 	return []byte{byte(xflags)}
 }
 
-// hlinkFirstEntry30 encodes a full proto-30 file list entry flagged XMIT_HLINK_FIRST (the declared head of a hard-link group): name, varlong30 size, varlong4 mtime, int32 mode, varint uid, varint gid -- all zero/1000/0644 values, the int32-range form of each.
+// hlinkFirstEntry30 encodes a full proto-30 file list entry flagged XMIT_HLINKED and XMIT_HLINK_FIRST (the declared head of a hard-link group; XMIT_HLINK_FIRST alone shares its bit pattern with the I/O error end marker): name, varlong30 size, varlong4 mtime, int32 mode, varint uid, varint gid -- all zero/1000/0644 values, the int32-range form of each.
 func hlinkFirstEntry30(name string) []byte {
 	var b bytes.Buffer
-	b.Write(xflagsBytes30(protocol.XmitHlinkFirst))
+	b.Write(xflagsBytes30(protocol.XmitHlinked | protocol.XmitHlinkFirst))
 	b.WriteByte(byte(len(name)))
 	b.WriteString(name)
 	var four [4]byte
@@ -68,6 +68,7 @@ func TestUpstream_ProtoHlinkGnum(t *testing.T) {
 	buf.WriteByte(0)                          // end marker
 
 	r := protocol.NewFlistReader(&buf, 30, false)
+	r.SetIncRecurse(true)
 	r.SetPreserveHardlinks(true)
 
 	first, err := r.ReadEntry()
@@ -87,7 +88,7 @@ func TestUpstream_ProtoHlinkGnum(t *testing.T) {
 	}
 }
 
-// TestUpstream_ProtoHlinkGnum_Boundary pins the bound itself: references to earlier entries parse, the first past-the-end reference is refused, and so are a negative one and a reference before the flist start (the flat-mode "gnum precedes flist start").
+// TestUpstream_ProtoHlinkGnum_Boundary pins the bound itself: references to the first of a group parse, while the other shapes of reference are refused.
 func TestUpstream_ProtoHlinkGnum_Boundary(t *testing.T) {
 	build := func(refs ...int32) *bytes.Buffer {
 		buf := bytes.NewBuffer(nil)
@@ -106,14 +107,16 @@ func TestUpstream_ProtoHlinkGnum_Boundary(t *testing.T) {
 	}{
 		{"reference to the declared first (ndx 1) parses", []int32{1}, ""},
 		{"second entry also references the first", []int32{1, 1}, ""},
-		{"reference to used (first past the end) is refused", []int32{2}, "hard-link reference out of range"},
-		{"reference far past the end is refused", []int32{1, 5}, "hard-link reference out of range"},
+		{"reference to the entry itself (first past the end) is refused", []int32{2}, "hard-link reference out of range"},
+		{"reference to an entry which leads no group is refused", []int32{1, 2}, "not the first of a group"},
+		{"reference far past the end is refused", []int32{1, 9}, "hard-link reference out of range"},
 		{"negative reference is refused", []int32{-1}, "hard-link reference out of range"},
 		{"reference before the flist start is refused", []int32{0}, "hard-link gnum 0 precedes flist start 1"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			r := protocol.NewFlistReader(build(tt.refs...), 30, false)
+			r.SetIncRecurse(true)
 			r.SetPreserveHardlinks(true)
 			var last *protocol.FlistEntry
 			var err error

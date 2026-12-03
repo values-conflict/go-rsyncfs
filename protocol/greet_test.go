@@ -189,7 +189,7 @@ func TestNegotiate(t *testing.T) {
 			"subprotocol mismatch (client older)",
 			Greeting{Version: 30, SubProtocol: 1, Digests: []string{"md4"}},
 			Greeting{Version: 32, SubProtocol: 0, Digests: []string{"md5"}},
-			29, 0, "md4",
+			29, 0, "", // nothing in common
 		},
 	}
 

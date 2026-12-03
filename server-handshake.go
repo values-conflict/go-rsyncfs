@@ -2,6 +2,7 @@ package rsyncfs
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,24 +13,25 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol/mux"
 )
 
-// HandleConnection runs the full rsync daemon protocol on a single connection, sequentially: the pre-transfer handshake (greeting, module selection, auth, arguments, compat flags, algorithm negotiation, checksum seed), then the transfer phase in [(*Server).doServerSender].
+// HandleConnection runs the full rsync daemon protocol on a single connection, sequentially: the pre-transfer handshake (greeting, module selection, auth, arguments, compat flags, algorithm negotiation, checksum seed), then the transfer phase.
 //
-// The rw is the underlying transport (TCP socket, pipe, etc).  The call blocks until the connection is complete; it returns nil for clean disconnects and #list requests, or an error that aborted the protocol.
+// The rw is the underlying transport (TCP socket, pipe, etc).  The call blocks until the connection is complete; it returns nil for clean disconnects and #list requests, or an error that aborted the protocol.  A request asking for something which is not supported is refused with a message naming it, and that refusal is also returned.
 func (s *Server) HandleConnection(rw io.ReadWriter) error {
-	result, err := s.doHandshake(rw)
+	conn := &countingConn{rw: rw}
+	result, err := s.doHandshake(conn)
 	if err != nil {
 		return err
 	}
 	if result == nil {
 		return nil
 	}
-	return s.doServerSender(rw, result)
+	return s.doServerSender(conn, result)
 }
 
-// handshakeResult carries the negotiated state out of doHandshake and into
-// the transfer phase.
+// handshakeResult carries the negotiated state out of doHandshake and into the transfer phase.
 type handshakeResult struct {
 	module *ServerModule
+	req    *request
 	ver    int
 
 	// varint is upstream xfer_flags_as_varint (CF_VARINT_FLIST_FLAGS
@@ -38,13 +40,10 @@ type handshakeResult struct {
 	// seedFix is upstream proper_seed_order (CF_CHKSUM_SEED_FIX
 	// negotiated).
 	seedFix bool
+	// safeFlist is upstream use_safe_inc_flist.
+	safeFlist bool
 	// id0Names is upstream xmit_id0_names (CF_ID0_NAMES negotiated).
 	id0Names bool
-	// preserve carries the client's uid/gid preservation settings (-o /
-	// -g flags), which the daemon applies to its file list.
-	preserve [2]bool
-	// preserveHlinks is the client's -H flag.
-	preserveHlinks bool
 
 	checksum string // negotiated strong-hash name
 	seed     int32
@@ -58,13 +57,9 @@ type handshakeResult struct {
 }
 
 // doHandshake runs the pre-transfer handshake in raw (unmultiplexed) I/O:
-// greeting exchange, module selection, authentication, argument
-// transmission, compat flags, algorithm negotiation, and the checksum seed
-// (upstream start_server + clientserver.c).  It returns a nil result for
-// clean disconnects and #list requests.
+// greeting exchange, module selection, authentication, argument transmission, compat flags, algorithm negotiation, and the checksum seed (upstream start_server + clientserver.c).  It returns a nil result for clean disconnects and #list requests.
 func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
-	// greeting exchange -- copy s.Greeting so the (shared, reusable) Server
-	// is not mutated by the defaults fill
+	// greeting exchange -- copy s.Greeting so the (shared, reusable) Server is not mutated by the defaults fill
 	greeting := s.Greeting
 	greeting.ApplyDefaults()
 	if err := protocol.WriteGreeting(rw, greeting); err != nil {
@@ -72,10 +67,10 @@ func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
 	}
 	clientGreeting, err := protocol.ReadGreeting(rw)
 	if err != nil {
-		_ = protocol.WriteError(rw, "invalid greeting")
+		_ = protocol.WriteError(rw, "invalid greeting") // best effort; we are failing anyway
 		return nil, fmt.Errorf("read client greeting: %w", err)
 	}
-	version, _, _, err := protocol.Negotiate(*clientGreeting, greeting)
+	version, _, digest, err := protocol.Negotiate(*clientGreeting, greeting)
 	if err != nil {
 		_ = protocol.WriteError(rw, "protocol version negotiation failed")
 		return nil, fmt.Errorf("negotiate version: %w", err)
@@ -90,102 +85,101 @@ func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
 		return nil, fmt.Errorf("read module request: %w", err)
 	}
 	if moduleName == "#list" || moduleName == "" {
-		modules := make([]protocol.ModuleInfo, 0, len(s.modules))
-		for _, m := range s.modules {
-			modules = append(modules, protocol.ModuleInfo{Name: m.Name, Comment: m.Comment})
+		modules := make([]protocol.ModuleInfo, len(s.modules))
+		for i, m := range s.modules {
+			modules[i] = protocol.ModuleInfo{Name: m.Name, Comment: m.Comment}
 		}
 		if err := protocol.WriteModuleList(rw, modules, version); err != nil {
 			return nil, fmt.Errorf("write module list: %w", err)
 		}
 		return nil, nil
 	}
-	selected, ok := s.modules[moduleName]
-	if !ok {
+	selected := s.module(moduleName)
+	if selected == nil {
 		_ = protocol.WriteError(rw, "Unknown module")
 		return nil, fmt.Errorf("unknown module %q", moduleName)
 	}
-	// upstream chdirs into the module path before the binary phase; a
-	// missing root is an @ERROR at this point
-	if _, err := selected.FS.Open("."); err != nil {
+	// upstream chdirs into the module path before the binary phase; a missing root is an @ERROR at this point
+	root, err := selected.FS.Open(".")
+	if err != nil {
 		_ = protocol.WriteError(rw, "chdir failed")
 		return nil, fmt.Errorf("module %q root inaccessible: %w", moduleName, err)
 	}
+	_ = root.Close() // only opened to see that it can be
 
 	// authentication
 	if selected.AuthCallback != nil {
-		challenge := make([]byte, 16)
-		if _, err := rand.Read(challenge); err != nil {
-			return nil, fmt.Errorf("generate challenge: %w", err)
+		if err := authenticate(rw, selected, digest); err != nil {
+			_ = protocol.WriteError(rw, "auth failed on module "+selected.Name)
+			return nil, err
 		}
-		if err := protocol.WriteAuthChallenge(rw, challenge); err != nil {
-			return nil, fmt.Errorf("write auth challenge: %w", err)
-		}
-		username, responseHash, err := protocol.ReadAuthResponse(rw)
-		if err != nil {
-			_ = protocol.WriteError(rw, "Authentication failed")
-			return nil, fmt.Errorf("read auth response: %w", err)
-		}
-		expectedHash, err := selected.AuthCallback(username, challenge)
-		if err != nil || !hashEqual(responseHash, expectedHash) {
-			_ = protocol.WriteError(rw, "Authentication failed")
-			return nil, fmt.Errorf("authentication failed for user %q", username)
-		}
-		if err := protocol.WriteAuthOK(rw); err != nil {
-			return nil, fmt.Errorf("write auth ok: %w", err)
-		}
-	} else {
-		if err := protocol.WriteAuthOK(rw); err != nil {
-			return nil, fmt.Errorf("write auth ok: %w", err)
-		}
+	}
+	if err := protocol.WriteAuthOK(rw); err != nil {
+		return nil, fmt.Errorf("write auth ok: %w", err)
 	}
 
 	// argument transmission
+	req := &request{}
 	args, err := protocol.ReadArgs(rw, version)
 	if err != nil {
 		return nil, fmt.Errorf("read arguments: %w", err)
+	}
+	req.parse(args)
+	if req.protectArgs {
+		// the rest follows null-delimited at every version, led by a placeholder program name (upstream send_protected_args)
+		more, err := protocol.ReadArgs(rw, 30)
+		if err != nil {
+			return nil, fmt.Errorf("read protected arguments: %w", err)
+		}
+		if len(more) > 0 {
+			req.parse(more[1:])
+		}
 	}
 
 	// compat flags (proto >= 30)
 	var compatFlags int
 	if version >= 30 {
-		clientInfo := protocol.ExtractClientInfo(args)
-		compatFlags = protocol.ResolveCompatFlags(serverCapabilities(), clientInfo)
+		compatFlags = protocol.ResolveCompatFlags(serverCapabilities(), req.clientInfo)
 		if err := protocol.WriteCompatFlags(rw, compatFlags, version); err != nil {
 			return nil, fmt.Errorf("write compat flags: %w", err)
 		}
 	}
 
-	// algorithm negotiation -- happens only when CF_VARINT_FLIST_FLAGS is
-	// negotiated (upstream do_negotiated_strings); otherwise both sides
-	// default to md5 (proto >= 30) or md4 before
-	var checksum string
+	// algorithm negotiation -- happens only when CF_VARINT_FLIST_FLAGS is negotiated (upstream do_negotiated_strings); otherwise both sides default to md5 (proto >= 30) or md4 before
+	checksum := protocol.DefaultAlgorithms(version).Checksum
 	if compatFlags&protocol.CompatVarintFlistFlags != 0 {
-		algos, err := protocol.NegotiateAlgorithms(rw, protocol.SupportedDigests(), nil)
+		checksums := protocol.SupportedDigests()
+		if req.checksumChoice {
+			checksums = nil
+		}
+		// compression is refused later, but its list still has to be exchanged to get that far
+		var compressions []string
+		if req.compress && !req.compressChoice {
+			compressions = []string{"zlib"}
+		}
+		algos, err := protocol.NegotiateAlgorithms(rw, checksums, compressions)
 		if err != nil {
 			return nil, fmt.Errorf("negotiate algorithms: %w", err)
 		}
-		checksum = algos.Checksum
-	} else {
-		checksum = protocol.DefaultAlgorithms(version).Checksum
+		if checksums != nil {
+			if checksum = algos.Checksum; checksum == "" {
+				return nil, errors.New("no checksum algorithm in common with the client")
+			}
+		}
 	}
 
-	// checksum seed -- the daemon generates it and sends it on every
-	// protocol version (upstream setup_protocol writes it unconditionally).
-	// A zero seed changes the legacy block checksums (old rsync only
-	// mixes the seed in when it is non-zero), so keep it non-zero.
-	seed := int32(time.Now().UnixNano())
-	var seedBuf [4]byte
-	if _, err := rand.Read(seedBuf[:]); err == nil {
-		seed = int32(binary.LittleEndian.Uint32(seedBuf[:]))
-	}
+	// checksum seed -- the daemon generates it and sends it on every protocol version (upstream setup_protocol writes it unconditionally), unless the client chose it
+	seed := req.checksumSeed
 	if seed == 0 {
-		seed = 32761
+		var b [4]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, fmt.Errorf("generate checksum seed: %w", err)
+		}
+		if seed = int32(binary.LittleEndian.Uint32(b[:])); seed == 0 {
+			seed = int32(time.Now().Unix()) // a zero seed is left out of the block sums
+		}
 	}
-	// The daemon's output multiplexing starts right after argument
-	// parsing (upstream io_start_multiplex_out in rsync_module), so for
-	// proto < 23 the seed is already framed; for proto 23 and up the
-	// switch happens in start_server after setup_protocol, so the seed
-	// stays plain bytes there.
+	// the daemon's output multiplexing starts right after argument parsing (upstream io_start_multiplex_out in rsync_module), so for proto < 23 the seed is already framed; for proto 23 and up the switch happens in start_server after setup_protocol, so the seed stays plain bytes there
 	seedWriter := io.Writer(rw)
 	var outMw *mux.Writer
 	if version < 23 {
@@ -196,27 +190,21 @@ func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
 		return nil, fmt.Errorf("write checksum seed: %w", err)
 	}
 
-	preserveUID, preserveGID, preserveHlinks := protocol.ExtractPreserveFlags(args)
 	return &handshakeResult{
-		module:         selected,
-		ver:            version,
-		varint:         compatFlags&protocol.CompatVarintFlistFlags != 0,
-		seedFix:        compatFlags&protocol.CompatChksumSeedFix != 0,
-		id0Names:       compatFlags&protocol.CompatId0Names != 0,
-		preserve:       [2]bool{preserveUID, preserveGID},
-		preserveHlinks: preserveHlinks,
-		checksum:       checksum,
-		seed:           seed,
-		outMw:          outMw,
+		module:    selected,
+		req:       req,
+		ver:       version,
+		varint:    compatFlags&protocol.CompatVarintFlistFlags != 0,
+		seedFix:   compatFlags&protocol.CompatChksumSeedFix != 0,
+		safeFlist: compatFlags&protocol.CompatSafeFlist != 0 || version >= 31,
+		id0Names:  compatFlags&protocol.CompatId0Names != 0,
+		checksum:  checksum,
+		seed:      seed,
+		outMw:     outMw,
 	}, nil
 }
 
-// serverCapabilities returns the compat flag bits this server supports,
-// mirroring the daemon's setup in compat.c.  CF_INC_RECURSE is omitted
-// (this server never walks incrementally), CF_ID0_NAMES is omitted (id 0's
-// name is not resolvable here), CF_SYMLINK_ICONV is omitted (no iconv
-// support), and CF_INPLACE_PARTIAL_DIR is omitted (no partial-dir
-// support).
+// serverCapabilities returns the compat flag bits this server supports, mirroring the daemon's setup in compat.c.  CF_INC_RECURSE is omitted (this server never walks incrementally), CF_ID0_NAMES is omitted (id 0's name is not resolvable here), CF_SYMLINK_ICONV is omitted (no iconv support), and CF_INPLACE_PARTIAL_DIR is omitted (no partial-dir support).
 func serverCapabilities() int {
 	return protocol.CompatSymlinkTimes |
 		protocol.CompatSafeFlist |
@@ -225,17 +213,29 @@ func serverCapabilities() int {
 		protocol.CompatVarintFlistFlags
 }
 
-// hashEqual compares two byte slices in constant time to avoid timing
-// attacks.
-func hashEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
+// authenticate runs the challenge/response exchange for mod using the negotiated auth digest (upstream auth_server).
+func authenticate(rw io.ReadWriter, mod *ServerModule, digest string) error {
+	if digest == "" {
+		return errors.New("client supports none of our auth digests")
 	}
-	result := 0
-	for i := range a {
-		if a[i] != b[i] {
-			result = 1
-		}
+	challenge, err := protocol.NewAuthChallenge()
+	if err != nil {
+		return fmt.Errorf("generate challenge: %w", err)
 	}
-	return result == 0
+	if err := protocol.WriteAuthChallenge(rw, challenge); err != nil {
+		return fmt.Errorf("write auth challenge: %w", err)
+	}
+	username, response, err := protocol.ReadAuthResponse(rw)
+	if err != nil {
+		return fmt.Errorf("read auth response: %w", err)
+	}
+	expected, err := mod.AuthCallback(username, digest, challenge)
+	if err != nil {
+		return fmt.Errorf("authentication failed for user %q: %w", username, err)
+	}
+	// an empty expectation must never match an empty response
+	if len(expected) == 0 || subtle.ConstantTimeCompare(response, expected) != 1 {
+		return fmt.Errorf("authentication failed for user %q", username)
+	}
+	return nil
 }

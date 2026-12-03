@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-hlink-flag-oob_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Port of the upstream testsuite test proto-hlink-flag-oob_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // What the upstream test catches: a heap out-of-bounds WRITE in recv_file_entry() (flist.c) -- a malicious sender that sets XMIT_HLINKED on a file even though the receiver was not invoked with -H.  recv_file_entry() reserved the hard-link extra slots only under preserve_hard_links, but used to set FLAG_HLINKED straight from the peer's xflags; HLINK_BUMP() then offset F_SUM() past the start of the allocation and the checksum read wrote attacker-controlled bytes below it.  The fix gates FLAG_HLINKED on preserve_hard_links.  The ASan redzone oracle is C-specific and does not port; the protocol rule it encodes does: the peer's XMIT_HLINKED flag without hard-link preservation on our side must be *ignored* -- not honored, not fatal -- so the field layout a non-`-H` daemon would emit still parses and the stream stays in sync.
 //
@@ -72,8 +72,7 @@ func TestUpstream_ProtoHlinkFlagOob_Proto30(t *testing.T) {
 
 // TestUpstream_ProtoHlinkFlagOob_Proto28: the proto-28/29 incarnation -- XMIT_HLINKED on a regular file whose dev/ino pair is not on the wire; preservation off must not read the pair, and the list must end cleanly.
 func TestUpstream_ProtoHlinkFlagOob_Proto28(t *testing.T) {
-	// entry 1: "h.txt" S_IFREG|0644, XMIT_HLINKED (two-byte xflags
-	// form: [0x04, 0x02]), NO dev/ino pair on the wire
+	// entry 1: "h.txt" S_IFREG|0644, XMIT_HLINKED (two-byte xflags form: [0x04, 0x02]), NO dev/ino pair on the wire
 	var b bytes.Buffer
 	b.Write(xflagsBytes30(protocol.XmitHlinked))
 	b.WriteByte(byte(len("h.txt")))
@@ -154,20 +153,14 @@ func TestUpstream_ProtoHlinkFlagOob_Counter(t *testing.T) {
 	}
 }
 
-// the reader must also refuse the abbreviated proto-30 form when the
-// reference is out of range -- that is the hlink-gnum port's rule, and
-// it applies inside the preservation-on branch this file is pinning
+// TestUpstream_ProtoHlinkFlagOob_AbbrevGated checks that the reader also refuses the abbreviated proto-30 form when the reference is out of range (the hlink-gnum guard).
 func TestUpstream_ProtoHlinkFlagOob_AbbrevGated(t *testing.T) {
-	// an abbreviated entry (name + varint ref only) sent to a reader
-	// WITHOUT preservation must NOT be parsed as abbreviated: the flag
-	// is ignored, so the reader consumes the full-entry fields from the
-	// bytes that follow, and the "reference" byte is just the size field
+	// an abbreviated entry (name + varint ref only) sent to a reader WITHOUT preservation must NOT be parsed as abbreviated: the flag is ignored, so the reader consumes the full-entry fields from the bytes that follow, and the "reference" byte is just the size field
 	var b bytes.Buffer
 	b.Write(xflagsBytes30(protocol.XmitHlinked))
 	b.WriteByte(byte(len("h.txt")))
 	b.WriteString("h.txt")
-	// full-entry fields (the daemon did not abbreviate even though it
-	// set the flag) -- the 0 here doubles as the size
+	// full-entry fields (the daemon did not abbreviate even though it set the flag) -- the 0 here doubles as the size
 	if err := protocol.WriteVarlong(&b, 0, 3); err != nil {
 		t.Fatal(err)
 	}

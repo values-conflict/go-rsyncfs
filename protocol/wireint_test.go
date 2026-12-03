@@ -115,7 +115,7 @@ func TestVarint(t *testing.T) {
 }
 
 func TestVarint_WireFormat(t *testing.T) {
-	// Verify specific byte sequences against upstream encoding rules.
+	// verify specific byte sequences against upstream encoding rules
 	tests := []struct {
 		name string
 		val  int32
@@ -222,7 +222,7 @@ func TestLongInt(t *testing.T) {
 }
 
 func TestLongInt_WireFormat(t *testing.T) {
-	// Verify wire format: small values are 4 bytes, large values use sentinel.
+	// verify wire format: small values are 4 bytes, large values use sentinel
 	tests := []struct {
 		name string
 		val  int64
@@ -246,7 +246,7 @@ func TestLongInt_WireFormat(t *testing.T) {
 		})
 	}
 
-	// Negative values use sentinel (0xFFFFFFFF + 8 bytes LE).
+	// negative values use sentinel (0xFFFFFFFF + 8 bytes LE)
 	t.Run("negative-one-sentinel", func(t *testing.T) {
 		var buf bytes.Buffer
 		if err := WriteLongInt(&buf, -1); err != nil {
@@ -260,7 +260,7 @@ func TestLongInt_WireFormat(t *testing.T) {
 		}
 	})
 
-	// Value above int32 max uses sentinel.
+	// value above int32 max uses sentinel
 	t.Run("above-max-int32-sentinel", func(t *testing.T) {
 		var buf bytes.Buffer
 		val := int64(math.MaxInt32 + 1)
@@ -283,21 +283,21 @@ func TestNdxState(t *testing.T) {
 		ndx   int32
 		first bool // whether this is the first write (no prior state)
 	}{
-		{"done", NDxDone, true},
+		{"done", NdxDone, true},
 		{"zero", 0, true},
 		{"one", 1, true},
-		{"flist-eof", NDXFlistEOF, true},
+		{"flist-eof", NdxFlistEOF, true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			state := NewNdxState()
+			state := &NdxState{}
 			var buf bytes.Buffer
 			if err := state.WriteNdx(&buf, tc.ndx); err != nil {
 				t.Fatalf("WriteNdx(%d) failed: %v", tc.ndx, err)
 			}
 
-			state2 := NewNdxState()
+			state2 := &NdxState{}
 			got, err := state2.ReadNdx(&buf)
 			if err != nil {
 				t.Fatalf("ReadNdx for %d failed: %v", tc.ndx, err)
@@ -311,20 +311,20 @@ func TestNdxState(t *testing.T) {
 
 func TestNdxState_DoneByte(t *testing.T) {
 	// NDX_DONE must be exactly one byte: 0x00
-	state := NewNdxState()
+	state := &NdxState{}
 	var buf bytes.Buffer
-	if err := state.WriteNdx(&buf, NDxDone); err != nil {
-		t.Fatalf("WriteNdx(NDxDone) failed: %v", err)
+	if err := state.WriteNdx(&buf, NdxDone); err != nil {
+		t.Fatalf("WriteNdx(NdxDone) failed: %v", err)
 	}
 	got := buf.Bytes()
 	if len(got) != 1 || got[0] != 0 {
-		t.Errorf("WriteNdx(NDxDone) = %v, want [0x00]", got)
+		t.Errorf("WriteNdx(NdxDone) = %v, want [0x00]", got)
 	}
 }
 
 func TestNdxState_Sequential(t *testing.T) {
-	// Sequential indices should encode efficiently (1 byte each after the first).
-	state := NewNdxState()
+	// sequential indices should encode efficiently (1 byte each after the first)
+	state := &NdxState{}
 	var buf bytes.Buffer
 
 	indices := []int32{0, 1, 2, 3, 4, 5, 10, 20, 50, 100}
@@ -334,7 +334,7 @@ func TestNdxState_Sequential(t *testing.T) {
 		}
 	}
 
-	state2 := NewNdxState()
+	state2 := &NdxState{}
 	for _, want := range indices {
 		got, err := state2.ReadNdx(&buf)
 		if err != nil {
@@ -345,30 +345,27 @@ func TestNdxState_Sequential(t *testing.T) {
 		}
 	}
 
-	// Verify efficiency: first index uses 2 bytes (0xFE prefix + diff),
-	// subsequent sequential indices use 1 byte each.
+	// verify efficiency: first index uses 2 bytes (0xFE prefix + diff), subsequent sequential indices use 1 byte each
 	data := buf.Bytes()
-	// 0 (first positive): 0xFE 0x00 0x00 (3 bytes, diff=1 from prevPositive=-1)
-	// 1: diff=1, single byte 0x01
-	// 2: diff=1, single byte 0x01
-	// etc.
+	// - 0 (first positive): 0xFE 0x00 0x00 (3 bytes, diff=1 from prevPositive=-1)
+	// - 1, 2, etc: diff=1, the single byte 0x01
 	if len(data) > len(indices)+2 {
 		t.Errorf("Sequential NDX used %d bytes, expected ~%d (first=3, rest=1 each)", len(data), len(indices)+2)
 	}
 }
 
 func TestNdxState_Negative(t *testing.T) {
-	state := NewNdxState()
+	state := &NdxState{}
 	var buf bytes.Buffer
 
-	indices := []int32{NDXFlistEOF, -5, -3, -100}
+	indices := []int32{NdxFlistEOF, -5, -3, -100}
 	for _, idx := range indices {
 		if err := state.WriteNdx(&buf, idx); err != nil {
 			t.Fatalf("WriteNdx(%d) failed: %v", idx, err)
 		}
 	}
 
-	state2 := NewNdxState()
+	state2 := &NdxState{}
 	for _, want := range indices {
 		got, err := state2.ReadNdx(&buf)
 		if err != nil {
@@ -381,17 +378,17 @@ func TestNdxState_Negative(t *testing.T) {
 }
 
 func TestNdxState_Mixed(t *testing.T) {
-	state := NewNdxState()
+	state := &NdxState{}
 	var buf bytes.Buffer
 
-	indices := []int32{0, 5, -2, 10, NDXFlistEOF, 15, NDxDone}
+	indices := []int32{0, 5, -2, 10, NdxFlistEOF, 15, NdxDone}
 	for _, idx := range indices {
 		if err := state.WriteNdx(&buf, idx); err != nil {
 			t.Fatalf("WriteNdx(%d) failed: %v", idx, err)
 		}
 	}
 
-	state2 := NewNdxState()
+	state2 := &NdxState{}
 	for _, want := range indices {
 		got, err := state2.ReadNdx(&buf)
 		if err != nil {
@@ -404,7 +401,7 @@ func TestNdxState_Mixed(t *testing.T) {
 }
 
 func TestNdxState_LargeValues(t *testing.T) {
-	state := NewNdxState()
+	state := &NdxState{}
 	var buf bytes.Buffer
 
 	indices := []int32{100000, 200000, math.MaxInt32}
@@ -414,7 +411,7 @@ func TestNdxState_LargeValues(t *testing.T) {
 		}
 	}
 
-	state2 := NewNdxState()
+	state2 := &NdxState{}
 	for _, want := range indices {
 		got, err := state2.ReadNdx(&buf)
 		if err != nil {
@@ -427,14 +424,14 @@ func TestNdxState_LargeValues(t *testing.T) {
 }
 
 func TestNdxState_PipeRoundTrip(t *testing.T) {
-	// Full round-trip through io.Pipe to verify streaming behavior.
+	// full round-trip through io.Pipe to verify streaming behavior
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
 
-	state := NewNdxState()
+	state := &NdxState{}
 	go func() {
-		indices := []int32{0, 1, 2, 100, -2, NDxDone}
+		indices := []int32{0, 1, 2, 100, -2, NdxDone}
 		for _, idx := range indices {
 			if err := state.WriteNdx(pw, idx); err != nil {
 				pw.CloseWithError(err)
@@ -444,8 +441,8 @@ func TestNdxState_PipeRoundTrip(t *testing.T) {
 		pw.Close()
 	}()
 
-	state2 := NewNdxState()
-	indices := []int32{0, 1, 2, 100, -2, NDxDone}
+	state2 := &NdxState{}
+	indices := []int32{0, 1, 2, 100, -2, NdxDone}
 	for _, want := range indices {
 		got, err := state2.ReadNdx(pr)
 		if err != nil {
@@ -458,7 +455,7 @@ func TestNdxState_PipeRoundTrip(t *testing.T) {
 }
 
 func TestVarint_FullRange(t *testing.T) {
-	// Test boundary values around encoding transitions.
+	// test boundary values around encoding transitions
 	boundaries := []int32{
 		-128, -127, -1, 0, 1, 127, 128,
 		-256, -255, 255, 256,
@@ -510,7 +507,7 @@ func TestVarlong_FullRange(t *testing.T) {
 }
 
 func TestInt32_LE(t *testing.T) {
-	// Verify WriteInt32 produces standard little-endian output.
+	// verify WriteInt32 produces standard little-endian output
 	var buf bytes.Buffer
 	if err := WriteInt32(&buf, 0x01020304); err != nil {
 		t.Fatalf("WriteInt32 failed: %v", err)
@@ -521,7 +518,7 @@ func TestInt32_LE(t *testing.T) {
 		t.Errorf("WriteInt32(0x01020304) = %v, want %v", got, want)
 	}
 
-	// Verify ReadInt32 matches binary.LittleEndian.
+	// verify ReadInt32 matches binary.LittleEndian
 	data := []byte{0xAB, 0xCD, 0xEF, 0x01}
 	gotVal, err := ReadInt32(bytes.NewReader(data))
 	if err != nil {
@@ -529,5 +526,25 @@ func TestInt32_LE(t *testing.T) {
 	}
 	if gotVal != 0x01EFCDAB {
 		t.Errorf("ReadInt32 = 0x%08X, want 0x01EFCDAB", gotVal)
+	}
+}
+
+// TestNdxStateZeroValue checks that the trackers start where upstream starts them without being asked to.
+func TestNdxStateZeroValue(t *testing.T) {
+	var buf bytes.Buffer
+	var w, r NdxState
+	if err := w.WriteNdx(&buf, 0); err != nil {
+		t.Fatalf("WriteNdx: %v", err)
+	}
+	if err := w.WriteNdx(&buf, -2); err != nil {
+		t.Fatalf("WriteNdx: %v", err)
+	}
+	if want := []byte{0x01, 0xff, 0x01}; !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("encoded % x, want % x", buf.Bytes(), want)
+	}
+	for _, want := range []int32{0, -2} {
+		if got, err := r.ReadNdx(&buf); err != nil || got != want {
+			t.Errorf("ReadNdx = %d, %v; want %d", got, err, want)
+		}
 	}
 }

@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-sender-selftest_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Port of the upstream testsuite test proto-sender-selftest_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // What the upstream test is: a self-test / bitrot guard for the pure-Python rsync sender the testsuite uses to push (possibly malformed) file lists at a real daemon.  It pins the encoder against the rsync binary under test by checking that the daemon's recv_file_entry() actually parses the encoded bytes: a well-formed flat file list parses with no flist error, and an entry whose name length is encoded as XMIT_LONG_NAME + an absurd varint trips recv_file_entry's "overflow: xflags=..." guard -- which is only reachable if the flags byte and the varint name length were read exactly, proving the encoder/decoder pair is aligned (a desync would error elsewhere, or not at all).
 //
@@ -20,7 +20,7 @@ import (
 
 // TestUpstream_ProtoSenderSelftest_WellFormed: a well-formed flat file list round-trips FlistWriter → FlistReader with no flist error.
 func TestUpstream_ProtoSenderSelftest_WellFormed(t *testing.T) {
-	for _, version := range []int{27, 30, 32} {
+	for _, version := range []int{27, 30, 33} {
 		t.Run("proto"+strconv.Itoa(version), func(t *testing.T) {
 			entries := []*protocol.FlistEntry{
 				{Name: ".", Mode: 0o040755, TopDir: true},
@@ -29,17 +29,17 @@ func TestUpstream_ProtoSenderSelftest_WellFormed(t *testing.T) {
 				{Name: "sub/inner.bin", Mode: 0o100600, Size: 4096, Mtime: 1700000123, UID: 0, GID: 0},
 			}
 			var buf bytes.Buffer
-			w := protocol.NewFlistWriter(&buf, version, version == 32)
+			w := protocol.NewFlistWriter(&buf, version, version == 33)
 			for _, e := range entries {
 				if err := w.WriteEntry(e); err != nil {
 					t.Fatalf("WriteEntry(%q): %v", e.Name, err)
 				}
 			}
-			if err := w.WriteEndMarker(); err != nil {
+			if err := w.WriteEndMarker(0); err != nil {
 				t.Fatalf("WriteEndMarker: %v", err)
 			}
 
-			r := protocol.NewFlistReader(&buf, version, version == 32)
+			r := protocol.NewFlistReader(&buf, version, version == 33)
 			for i, want := range entries {
 				got, err := r.ReadEntry()
 				if err != nil {
@@ -58,10 +58,7 @@ func TestUpstream_ProtoSenderSelftest_WellFormed(t *testing.T) {
 
 // TestUpstream_ProtoSenderSelftest_Overflow: an XMIT_LONG_NAME entry whose varint name length is absurd must trip the ported recv_file_entry overflow guard, not a panic.
 func TestUpstream_ProtoSenderSelftest_Overflow(t *testing.T) {
-	// flags 0x58 = XMIT_LONG_NAME | XMIT_SAME_UID | XMIT_SAME_GID (the
-	// upstream test's exact byte), then the absurd varint length
-	// 0x7fffff and two payload bytes (never read -- the guard fires
-	// before the suffix is)
+	// flags 0x58 = XMIT_LONG_NAME | XMIT_SAME_UID | XMIT_SAME_GID (the upstream test's exact byte), then the absurd varint length 0x7fffff and two payload bytes (never read -- the guard fires before the suffix is)
 	var buf bytes.Buffer
 	if err := protocol.WriteVarint(&buf, 0x58); err != nil {
 		t.Fatal(err)
@@ -71,7 +68,7 @@ func TestUpstream_ProtoSenderSelftest_Overflow(t *testing.T) {
 	}
 	buf.WriteString("xx")
 
-	r := protocol.NewFlistReader(&buf, 32, true)
+	r := protocol.NewFlistReader(&buf, 33, true)
 	_, err := r.ReadEntry()
 	if err == nil {
 		t.Fatal("an absurd varint name length was accepted")
@@ -80,8 +77,7 @@ func TestUpstream_ProtoSenderSelftest_Overflow(t *testing.T) {
 		t.Fatalf("ReadEntry error = %q, want the overflow guard (xflags=0x58)", err)
 	}
 
-	// a negative varint length is the same guard's business: it must be
-	// refused, not panic in make([]byte, -n)
+	// a negative varint length is the same guard's business: it must be refused, not panic in make([]byte, -n)
 	var neg bytes.Buffer
 	if err := protocol.WriteVarint(&neg, 0x58); err != nil {
 		t.Fatal(err)
@@ -89,7 +85,7 @@ func TestUpstream_ProtoSenderSelftest_Overflow(t *testing.T) {
 	if err := protocol.WriteVarint(&neg, -1); err != nil {
 		t.Fatal(err)
 	}
-	r = protocol.NewFlistReader(&neg, 32, true)
+	r = protocol.NewFlistReader(&neg, 33, true)
 	if _, err := r.ReadEntry(); err == nil || !strings.Contains(err.Error(), "overflow") {
 		t.Fatalf("negative name length: %v, want the overflow guard", err)
 	}

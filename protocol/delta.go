@@ -5,21 +5,18 @@ import (
 	"io"
 )
 
-// deltaChunkSize is the maximum literal data size per token in the simple
-// (non-compressing) delta stream.  Matches upstream CHUNK_SIZE.
-// Source: .upstream/rsync.h:158, `#define CHUNK_SIZE (32*1024)`.
+// deltaChunkSize is the maximum literal data size per token in the simple (non-compressing) delta stream.  Matches upstream CHUNK_SIZE.
+// Source: .upstream/rsync.h:159, `#define CHUNK_SIZE (32*1024)`.
 const deltaChunkSize = 32 * 1024
 
-// DeltaWriter sends delta tokens one at a time using the simple
-// (non-compressing) wire format.  This matches upstream's
-// simple_send_token() when do_compression == CPRES_NONE.
+// DeltaWriter sends delta tokens one at a time using the simple (non-compressing) wire format.  This matches upstream's simple_send_token() when do_compression == CPRES_NONE.
 //
 // The wire format per token is:
 //   - Literal: int32(positive_len) + len bytes of data (chunked at 32KB)
 //   - Match: int32(-(blockIdx+1)) (negative int32)
 //   - End: int32(0)
 //
-// Source: .upstream/token.c:317-331, `static void simple_send_token(...)`.
+// Source: .upstream/token.c:317-331, `static void simple_send_token(int f, int32 token, ...`.
 type DeltaWriter struct {
 	w io.Writer
 }
@@ -29,9 +26,7 @@ func NewDeltaWriter(w io.Writer) *DeltaWriter {
 	return &DeltaWriter{w: w}
 }
 
-// WriteLiteral sends literal data.  Data larger than 32KB is split into
-// multiple wire tokens (each capped at deltaChunkSize), matching upstream's
-// CHUNK_SIZE limit in simple_send_token().
+// WriteLiteral sends literal data.  Data larger than 32KB is split into multiple wire tokens (each capped at deltaChunkSize), matching upstream's CHUNK_SIZE limit in simple_send_token().
 func (w *DeltaWriter) WriteLiteral(data []byte) error {
 	for len(data) > 0 {
 		n := len(data)
@@ -51,8 +46,7 @@ func (w *DeltaWriter) WriteLiteral(data []byte) error {
 	return nil
 }
 
-// WriteMatch sends a match token referencing block blockIdx from the basis
-// file.  The wire encoding is int32(-(blockIdx+1)).
+// WriteMatch sends a match token referencing block blockIdx from the basis file.  The wire encoding is int32(-(blockIdx+1)).
 //
 // Source: .upstream/token.c:330, `write_int(f, -(token+1))`.
 func (w *DeltaWriter) WriteMatch(blockIdx int32) error {
@@ -73,16 +67,13 @@ func (w *DeltaWriter) WriteEnd() error {
 	return err
 }
 
-// DeltaReader consumes delta tokens one at a time from the simple
-// (non-compressing) wire format.  This matches upstream's
-// simple_recv_token() when do_compression == CPRES_NONE.
+// DeltaReader consumes delta tokens one at a time from the simple (non-compressing) wire format.  This matches upstream's simple_recv_token() when do_compression == CPRES_NONE.
 //
-// Source: .upstream/token.c:289-314, `static int32 simple_recv_token(...)`.
+// Source: .upstream/token.c:289-314, `static int32 simple_recv_token(int f, ...`.
 type DeltaReader struct {
 	r       io.Reader
 	residue int32  // remaining bytes in current literal
-	buf     []byte // full buffer for current literal
-	bufOff  int    // current read offset within buf
+	buf     []byte // one chunk, reused for every literal
 }
 
 // NewDeltaReader creates a DeltaReader that reads from r.
@@ -97,61 +88,39 @@ func NewDeltaReader(r io.Reader) *DeltaReader {
 //   - data nil, blockIdx >= 0: match reference to basis block blockIdx
 //   - data nil, blockIdx < 0, isEnd true: end of stream
 //
-// Large literals (>32KB) are returned in multiple calls, each returning a
-// chunk up to deltaChunkSize bytes, matching upstream's CHUNK_SIZE behavior.
+// Large literals (>32KB) are returned in multiple calls, each returning a chunk of up to 32KB, matching upstream's CHUNK_SIZE behavior.  The returned data is only valid until the next call.  A literal's declared length never sizes an allocation, so a peer cannot claim memory with a length it does not back with bytes.
 //
-// Source: .upstream/token.c:289-314, `static int32 simple_recv_token(...)`.
+// Source: .upstream/token.c:289-314, `static int32 simple_recv_token(int f, ...`.
 func (r *DeltaReader) ReadToken() (data []byte, blockIdx int32, isEnd bool, err error) {
-	if r.residue > 0 {
-		// Return next chunk of current literal.
-		n := r.residue
-		if n > deltaChunkSize {
-			n = deltaChunkSize
-		}
-		data = r.buf[r.bufOff : r.bufOff+int(n)]
-		if _, err = io.ReadFull(r.r, data); err != nil {
-			r.residue = 0
-			r.buf = nil
+	if r.residue == 0 {
+		// read the token header (int32 LE)
+		var b [4]byte
+		if _, err = io.ReadFull(r.r, b[:]); err != nil {
 			return nil, 0, false, err
 		}
-		r.residue -= n
-		r.bufOff += int(n)
-		return data, 0, false, nil
+		val := int32(binary.LittleEndian.Uint32(b[:]))
+		if val == 0 {
+			return nil, -1, true, nil
+		}
+		if val < 0 {
+			return nil, -(val + 1), false, nil
+		}
+		r.residue = val
 	}
 
-	// Read the token header (int32 LE).
-	var b [4]byte
-	if _, err = io.ReadFull(r.r, b[:]); err != nil {
-		return nil, 0, false, err
-	}
-	val := int32(binary.LittleEndian.Uint32(b[:]))
-
-	if val == 0 {
-		// end of stream
-		return nil, -1, true, nil
-	}
-	if val < 0 {
-		// match reference: blockIdx = -(val+1)
-		return nil, -val - 1, false, nil
-	}
-
-	// Literal data: val is the total length.
-	// Allocate buffer and read first chunk.
-	r.residue = val
-	r.buf = make([]byte, val)
-	r.bufOff = 0
-	n := val
-	if n > deltaChunkSize {
-		n = deltaChunkSize
+	n := min(r.residue, deltaChunkSize)
+	if cap(r.buf) < int(n) {
+		r.buf = make([]byte, n)
 	}
 	data = r.buf[:n]
 	if _, err = io.ReadFull(r.r, data); err != nil {
 		r.residue = 0
-		r.buf = nil
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return nil, 0, false, err
 	}
 	r.residue -= n
-	r.bufOff += int(n)
 	return data, 0, false, nil
 }
 
@@ -178,7 +147,7 @@ func ParseDeltaStream(r io.Reader) ([]DeltaToken, error) {
 			return tokens, nil
 		}
 		if data != nil {
-			// Copy data out since the reader may reuse the buffer.
+			// copy data out since the reader may reuse the buffer
 			cp := make([]byte, len(data))
 			copy(cp, data)
 			tokens = append(tokens, DeltaToken{Literal: cp})

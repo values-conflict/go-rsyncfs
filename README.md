@@ -1,33 +1,43 @@
 # go-rsyncfs
 
-The rsync daemon protocol, as a Go library.  `Client` presents a remote rsync module as an `io/fs.FS`; `Server` serves local `io/fs.FS` modules over the protocol.  Library-first: no CLI, no sockets, no encryption -- callers wire up transport (TCP, SSH, pipes, etc) themselves by handing each operation an `io.ReadWriter`.
+The rsync daemon protocol, as a Go library.  `Client` presents a remote rsync module as an `io/fs.FS`; `Server` serves local `io/fs.FS` modules over the protocol.  Library-first: no CLI, no sockets, no encryption -- callers wire up transport (TCP, SSH, pipes, etc) themselves.
 
-Protocol versions 20 through 32 (headroom to 40), with optional pinning to a specific version.  Instances are constructed once and reused across operations; the library never spawns goroutines.
+Protocol versions 20 through 33 (headroom to 40), with optional pinning to a specific version.  Instances are constructed once and reused across operations; the library never spawns goroutines.
 
 ```go
 // Serve a local directory as rsync module "stuff"
+root, _ := os.OpenRoot("/path/to/stuff") // confines the server to the directory
 srv, _ := rsyncfs.NewServer(&rsyncfs.ServerModule{
     Name: "stuff",
-    FS:   os.DirFS("/path/to/stuff"),
+    FS:   root.FS(),
 })
-conn := netConn // caller-owned transport
-srv.HandleConnection(conn)
+srv.HandleConnection(conn) // one call per caller-accepted connection
 
 // Browse a remote module as a filesystem
-sess, _ := rsyncfs.Client{Module: "stuff"}.Connect(conn2) // or set ConnectFunc for lazy dialing
-f, _ := sess.Open("subdir/file.txt")
+client := &rsyncfs.Client{
+    Module: "stuff",
+    Dial: func(string) (io.ReadWriteCloser, error) {
+        return net.Dial("tcp", "rsync.example.org:873")
+    },
+}
+fs.WalkDir(client, ".", walk)
+f, _ := client.Open("subdir/file.txt")
 ```
+
+A `Client` is configuration only, so it is safe for concurrent use: every operation dials its own connection and asks the daemon for just what it needs.  File data streams from the connection as it is read, and the protocol's whole-file checksum is checked at the end, so a bad transfer fails in place of `io.EOF`.  With no `Module`, the daemon's modules are the top-level directories.
 
 Testing is trivial: `rsyncfs.BufPipe()` connects a `Client` directly to a `Server` in memory (plain `net.Pipe`/`io.Pipe` deadlock on the handshake, hence the bounded variant).
 
 ## Layout
 
-- root package `rsyncfs` -- `Client`, `Server`, `Session`, the transport-agnostic API
-- `protocol` -- wire protocol: greeting exchange, file list encoding, delta stream
+- root package `rsyncfs` -- `Client` and `Server`, the transport-agnostic API
+- `protocol` -- wire protocol: greeting exchange, authentication, file list encoding, delta stream
 - `protocol/mux` -- rsync's multiplexed I/O framing
 
 ## Status
 
-v1: read-only transfers, metadata within what `io/fs.FS` covers (sizes, mtimes, symlinks), optional auth/ACL via callbacks.  Writability (push), hardlinks/xattrs/device files, partial-transfer caching, and on-the-wire compression are planned future work -- see `goals.md`.
+v1: read-only transfers, metadata within what `io/fs.FS` covers (sizes, mtimes, permissions, symlinks, plus ownership where known), optional authentication via callbacks.  Writability (push), hardlinks/xattrs/device files, partial-transfer caching, and on-the-wire compression are planned future work -- see `goals.md`.
 
-Integration tests run against the real upstream `rsync` binaries (including old versions covering protocols 27-32 from `.upstream/old_versions/`); they skip under `go test -short`.
+The server honors what a client asks for (paths, wildcards, recursion, listings, dry runs, etc) and refuses by name what it cannot do, including compression (`-z`), checksum mode (`-c`), filter rules (`--exclude`), relative paths (`-R`), and pushes.  Non-regular files other than directories and symlinks are skipped.
+
+Integration tests run against the real upstream `rsync` binaries (including old versions covering protocols 27-32 from `.upstream/old_versions/`, and the current build pinned to each protocol from 20 up), both as clients of our `Server` and as daemons for our `Client`, without any network ports.  They skip under `go test -short`.

@@ -106,7 +106,7 @@ func TestFlistRoundTrip(t *testing.T) {
 					t.Fatalf("WriteEntry(%q): %v", e.Name, err)
 				}
 			}
-			if err := w.WriteEndMarker(); err != nil {
+			if err := w.WriteEndMarker(0); err != nil {
 				t.Fatalf("WriteEndMarker: %v", err)
 			}
 
@@ -174,7 +174,7 @@ func TestFlistEndMarker(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			w := NewFlistWriter(&buf, tt.version, tt.varintFlistFlags)
-			if err := w.WriteEndMarker(); err != nil {
+			if err := w.WriteEndMarker(0); err != nil {
 				t.Fatalf("WriteEndMarker: %v", err)
 			}
 
@@ -192,12 +192,11 @@ func TestFlistWireFormat(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewFlistWriter(&buf, 27, false)
 
-	// regular file -- UID=0 and GID=0 match zero-value delta state,
-	// so XmitSameUID and XmitSameGID are set
+	// regular file -- UID=0 and GID=0 match zero-value delta state, so XmitSameUID and XmitSameGID are set
 	if err := w.WriteEntry(&FlistEntry{Name: "file.txt", Mode: 0o100644, Size: 10, Mtime: 1000}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -205,8 +204,7 @@ func TestFlistWireFormat(t *testing.T) {
 	if len(data) < 1 {
 		t.Fatal("no data written")
 	}
-	// first entry should NOT have XmitSameUID|XmitSameGID (no previous entry to match)
-	// this matches upstream which checks *lastname before setting SAME flags
+	// the first entry should NOT have XmitSameUID|XmitSameGID, having no previous entry to match (upstream checks *lastname before setting SAME flags)
 	if data[0]&XmitSameUID != 0 {
 		t.Errorf("first byte 0x%02x has unexpected XmitSameUID (no prior entry)", data[0])
 	}
@@ -235,7 +233,7 @@ func TestFlistZeroSentinel(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -243,16 +241,14 @@ func TestFlistZeroSentinel(t *testing.T) {
 	if len(data) < 1 {
 		t.Fatal("no data written")
 	}
-	// first byte should be XmitTopDir (1) as the non-zero sentinel for proto < 28
-	// since no delta flags are set (UID/GID don't match zero-value state)
+	// first byte should be XmitTopDir (1) as the non-zero sentinel for proto < 28 since no delta flags are set (UID/GID don't match zero-value state)
 	if data[0] != XmitTopDir {
 		t.Errorf("first byte = 0x%02x, want 0x%02x (XmitTopDir sentinel for zero xflags)", data[0], XmitTopDir)
 	}
 }
 
 func TestFlistWireFormatExtendedFlags(t *testing.T) {
-	// verify shortint xflags for proto 28+ when high bits set
-	// XmitModNsec is bit 13 (requires extended flags) and only exists in proto 31+
+	// verify shortint xflags for proto 28+ when high bits are set: XmitModNsec is bit 13 (requires extended flags) and only exists in proto 31+
 	var buf bytes.Buffer
 	w := NewFlistWriter(&buf, 31, false)
 
@@ -266,7 +262,7 @@ func TestFlistWireFormatExtendedFlags(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -299,7 +295,7 @@ func TestFlistVarintFlags(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -337,7 +333,7 @@ func TestFlistLongName(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -364,12 +360,11 @@ func TestFlistUserNameFollows(t *testing.T) {
 		UID:      1000,
 		UserName: "testuser",
 	}
-	// We need to force the UserNameFollows flag. Since computeXflags doesn't
-	// set it automatically, we test via the wire format directly.
+	// we need to force the UserNameFollows flag; since computeXflags doesn't set it automatically, we test via the wire format directly
 	if err := w.WriteEntry(entry); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -432,7 +427,7 @@ func TestFlistProto26(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.WriteEndMarker(); err != nil {
+	if err := w.WriteEndMarker(0); err != nil {
 		t.Fatal(err)
 	}
 

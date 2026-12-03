@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test checksum-zero-blocklen_test.py (upstream rsync @ 471e17dc, "Preparing for release of 3.5.0").
+// Port of the upstream testsuite test checksum-zero-blocklen_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
 //
 // What the upstream test catches: a malicious RECEIVER (its generator) can put a count>0 / blength=0 checksum header on the receiver→sender path.  Upstream's read_sum_head() (io.c) used to hand that zero block length to the hash-table and block-size arithmetic without a guard, so the test pins the guard: "Invalid zero block length" (RERR_PROTOCOL), no crash.
 //
@@ -43,8 +43,7 @@ func runZeroBlocklenTransfer(t *testing.T) (*Server, error) {
 	}()
 	defer clientConn.Close()
 
-	// handshake: proto 27, no auth, newline-terminated args, no compat
-	// flags or algorithm negotiation, raw seed
+	// handshake: proto 27, no auth, newline-terminated args, no compat flags or algorithm negotiation, raw seed
 	line := func() string {
 		t.Helper()
 		l, err := readLine(clientConn)
@@ -67,7 +66,7 @@ func runZeroBlocklenTransfer(t *testing.T) (*Server, error) {
 	if l := line(); l != "@RSYNCD: OK" {
 		t.Fatalf("auth response = %q", l)
 	}
-	mustWrite([]byte(".\n--server\n--sender\n-vlogDtpre\n.\n\n"))
+	mustWrite([]byte("--server\n--sender\n-vlogDtpre\n.\nmod/\n\n"))
 	var seedBuf [4]byte
 	if _, err := io.ReadFull(clientConn, seedBuf[:]); err != nil {
 		t.Fatalf("read seed: %v", err)
@@ -75,8 +74,7 @@ func runZeroBlocklenTransfer(t *testing.T) (*Server, error) {
 	// legacy exclude list: a single zero length
 	mustWrite([]byte{0, 0, 0, 0})
 
-	// the file list arrives as one MSG_DATA frame (daemon output is
-	// multiplexed from proto 23 on)
+	// the file list arrives as one MSG_DATA frame (daemon output is multiplexed from proto 23 on)
 	var hdr [4]byte
 	if _, err := io.ReadFull(clientConn, hdr[:]); err != nil {
 		t.Fatalf("read flist frame header: %v", err)
@@ -89,9 +87,7 @@ func runZeroBlocklenTransfer(t *testing.T) (*Server, error) {
 		t.Fatalf("drain flist frame: %v", err)
 	}
 
-	// the attack: a transfer selector for the file (ndx 1), then the
-	// malicious sum head -- count=1, blength=0 (proto >= 27: 16 bytes
-	// including s2length)
+	// the attack: a transfer selector for the file (ndx 1), then the malicious sum head -- count=1, blength=0 (proto >= 27: 16 bytes including s2length)
 	int32 := func(v int32) []byte {
 		var b [4]byte
 		binary.LittleEndian.PutUint32(b[:], uint32(v))
@@ -118,8 +114,7 @@ func TestUpstream_ChecksumZeroBlocklen(t *testing.T) {
 		t.Fatalf("server rejected the header, but not via the zero-block guard: %v", err)
 	}
 
-	// the Server is stateless across connections: the same instance must
-	// still serve a clean #list afterwards
+	// the Server is stateless across connections: the same instance must still serve a clean #list afterwards
 	serverConn, clientConn := net.Pipe()
 	done := make(chan error, 1)
 	go func() {
@@ -132,8 +127,7 @@ func TestUpstream_ChecksumZeroBlocklen(t *testing.T) {
 	}
 	clientConn.Write([]byte("@RSYNCD: 27\n"))
 	clientConn.Write([]byte("#list\n"))
-	// the module list is a line per module plus the exit marker; the
-	// connection only unwinds once the client side is closed
+	// the module list is a line per module plus the exit marker; the connection only unwinds once the client side is closed
 	if l, err := readLine(clientConn); err != nil || !strings.HasPrefix(l, "mod") {
 		t.Fatalf("module list = %q (err %v), want a line starting with \"mod\"", l, err)
 	}
@@ -168,19 +162,19 @@ func TestUpstream_ChecksumZeroBlocklen_SumHeadGuards(t *testing.T) {
 		b       []byte
 		want    string // substring; empty = must parse
 	}{
-		{"zero head is a legal null sum", 32, head(0, 0, 0, 0), ""},
-		{"normal head parses", 32, head(4, 700, 16, 100), ""},
-		{"negative count", 32, head(-1, 700, 16, 0), "invalid checksum count"},
-		{"negative block length", 32, head(1, -1, 16, 0), "invalid block length"},
-		{"block length past MAX_BLOCK_SIZE (proto >= 30)", 32, head(1, 1<<17+1, 16, 0), "invalid block length"},
+		{"zero head is a legal null sum", 33, head(0, 0, 0, 0), ""},
+		{"normal head parses", 33, head(4, 700, 16, 100), ""},
+		{"negative count", 33, head(-1, 700, 16, 0), "invalid checksum count"},
+		{"negative block length", 33, head(1, -1, 16, 0), "invalid block length"},
+		{"block length past MAX_BLOCK_SIZE (proto >= 30)", 33, head(1, 1<<17+1, 16, 0), "invalid block length"},
 		{"block length at OLD_MAX_BLOCK_SIZE (proto < 30)", 27, head(1, 1<<29, 16, 0), ""},
 		{"block length past OLD_MAX_BLOCK_SIZE (proto < 30)", 27, head(1, 1<<29+1, 16, 0), "invalid block length"},
-		{"count>0 with zero block length", 32, head(1, 0, 16, 0), "invalid zero block length"},
+		{"count>0 with zero block length", 33, head(1, 0, 16, 0), "invalid zero block length"},
 		{"count>0 with zero block length (proto < 27, 12-byte head)", 26, head(1, 0, 0, 0)[:12], "invalid zero block length"},
-		{"count*blength past an int32 file length", 32, head(1<<30, 4, 16, 0), "count*block length exceeds a file length"},
-		{"count*blength at the int32 boundary", 32, head(1073741823, 2, 16, 0), ""},
-		{"s2length past the digest length", 32, head(1, 700, 32, 0), "invalid checksum length"},
-		{"negative s2length", 32, head(1, 700, -1, 0), "invalid checksum length"},
+		{"count*blength past an int32 file length", 33, head(1<<30, 4, 16, 0), "count*block length exceeds a file length"},
+		{"count*blength at the int32 boundary", 33, head(1073741823, 2, 16, 0), ""},
+		{"s2length past the digest length", 33, head(1, 700, 32, 0), "invalid checksum length"},
+		{"negative s2length", 33, head(1, 700, -1, 0), "invalid checksum length"},
 	}
 
 	for _, tt := range cases {
@@ -206,7 +200,7 @@ func TestUpstream_ChecksumZeroBlocklen_SumHeadGuards(t *testing.T) {
 func TestUpstream_ChecksumZeroBlocklen_Truncated(t *testing.T) {
 	var b [4]byte
 	binary.LittleEndian.PutUint32(b[:], 1) // count = 1
-	_, err := protocol.ReadSumHead(bytes.NewReader(b[:]), 32)
+	_, err := protocol.ReadSumHead(bytes.NewReader(b[:]), 33)
 	if err == nil {
 		t.Fatal("ReadSumHead on a truncated head must not succeed")
 	}

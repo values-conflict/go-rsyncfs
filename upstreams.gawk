@@ -1,6 +1,6 @@
 #!/usr/bin/env -S gawk -f
 
-# usage: ./upstreams.gawk protocol.md
+# usage: ./upstreams.gawk protocol.md *.go protocol/*.go protocol/mux/*.go
 #
 # Reference format (enforced by this script):
 #   (prose, `.upstream/file.c:start[-end]`, `snippet`)
@@ -10,10 +10,12 @@
 # - for ranges (start-end), snippet uses "..." to separate start/end excerpts:
 #     `if (proto >= 30) ... io_start_buffering_in(f_in);`
 # - the script verifies that the snippet text is present at the cited line(s)
+# - a range must not end before it starts
+# - in Go files the refs are written without the backticks around them
 # - exits 0 if all refs verify, 1 if any errors found
 
 function verify_snippet(file, line, snippet,    cmd, actual, found, truncated) {
-	# Skip placeholder refs like file.c:line
+	# skip placeholder refs like file.c:line
 	if (line == "line" || file == ".upstream/file.c") return 1
 	cmd = "sed -n " line "p " file
 	cmd | getline actual
@@ -22,13 +24,13 @@ function verify_snippet(file, line, snippet,    cmd, actual, found, truncated) {
 		printf "  STALE: line %s of %s is empty\n", line, file > "/dev/stderr"
 		return 0
 	}
-	# Handle truncated snippets (ending with ...)
+	# handle truncated snippets (ending with ...)
 	truncated = 0
 	if (substr(snippet, length(snippet)-2) == "...") {
 		truncated = 1
 		snippet = substr(snippet, 1, length(snippet) - 3)
 	}
-	# Handle range end snippets (starting with ... )
+	# handle range end snippets (starting with ... )
 	if (substr(snippet, 1, 4) == "... ") {
 		snippet = substr(snippet, 5)
 	}
@@ -44,11 +46,11 @@ function verify_snippet(file, line, snippet,    cmd, actual, found, truncated) {
 # Extract snippet that immediately follows a ref at position ref_end in the original line
 function get_snippet_at(orig_line, ref_end,    rest, snippet, pos) {
 	rest = substr(orig_line, ref_end)
-	# Skip whitespace after ref
+	# skip whitespace after ref
 	gsub(/^[[:space:]]+/, "", rest)
-	# Check for `, ` pattern (backtick-comma-space-backtick)
+	# check for `, ` pattern (backtick-comma-space-backtick)
 	if (substr(rest, 1, 3) != ", `") return ""
-	# Find the closing backtick of the snippet
+	# find the closing backtick of the snippet
 	rest = substr(rest, 4)  # skip `, `
 	pos = index(rest, "`")
 	if (pos == 0) return ""
@@ -62,6 +64,8 @@ function show_context(file, start, stop) {
 
 BEGIN { errors = 0 }
 
+FILENAME ~ /[.]go$/ { $0 = gensub(/(^|[^`])([.]upstream[/][A-Za-z0-9_\/.-]+:[0-9]+(-[0-9]+)?)/, "\\1`\\2`", "g") }
+
 n = patsplit($0, matches, /`[.]upstream[/][^`]+`/) {
 	for (i = 1; i <= n; i++) {
 		ref = matches[i]
@@ -71,7 +75,7 @@ n = patsplit($0, matches, /`[.]upstream[/][^`]+`/) {
 			# file-only ref, no verification needed
 			continue
 		} else if (c == 2) {
-			# Find this ref in the original line and extract snippet after it
+			# find this ref in the original line and extract snippet after it
 			snippet = ""
 			pos = index($0, matches[i])
 			if (pos > 0) {
@@ -91,6 +95,10 @@ n = patsplit($0, matches, /`[.]upstream[/][^`]+`/) {
 				}
 			} else if (c2 == 2) {
 				# range
+				if (lines[2] + 0 < lines[1] + 0) {
+					errors++
+					printf "%s:%d: %s\n  INVERTED: range ends before it starts\n", FILENAME, FNR, matches[i] > "/dev/stderr"
+				}
 				if (snippet) {
 					split(snippet, parts, " \\.{3} ")
 					ok = 1

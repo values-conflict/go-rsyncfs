@@ -40,7 +40,7 @@ func TestVstring(t *testing.T) {
 }
 
 func TestVstring_WireFormat(t *testing.T) {
-	// Verify specific byte sequences against upstream encoding rules.
+	// verify specific byte sequences against upstream encoding rules
 	tests := []struct {
 		name string
 		val  string
@@ -50,8 +50,7 @@ func TestVstring_WireFormat(t *testing.T) {
 		{"empty", "", []byte{0}},
 		{"one-byte", "A", []byte{1, 'A'}},
 		{"three-bytes", "ABC", []byte{3, 'A', 'B', 'C'}},
-		// boundary: 127 uses 1-byte length (actual 127-byte string)
-		// verified in separate subtest below
+		// the 127 byte boundary of the one byte length is verified in a separate subtest below
 	}
 
 	for _, tc := range tests {
@@ -67,7 +66,7 @@ func TestVstring_WireFormat(t *testing.T) {
 		})
 	}
 
-	// 2-byte length: len >= 128. Verify the length prefix bytes.
+	// 2-byte length: len >= 128; verify the length prefix bytes
 	t.Run("128-uses-two-byte-length", func(t *testing.T) {
 		s := string(make([]byte, 128))
 		var buf bytes.Buffer
@@ -143,7 +142,7 @@ func TestVstring_PipeRoundTrip(t *testing.T) {
 }
 
 func TestVstring_TooLong(t *testing.T) {
-	// Strings longer than 32767 bytes must fail to write.
+	// strings longer than 32767 bytes must fail to write
 	s := string(make([]byte, 32768))
 	err := WriteVstring(io.Discard, s)
 	if err != io.ErrShortWrite {

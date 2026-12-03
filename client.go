@@ -1,89 +1,59 @@
 package rsyncfs
 
 import (
-	"crypto/md5"
-	"fmt"
-	"hash"
 	"io"
-
-	"golang.org/x/crypto/md4"
+	"io/fs"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// Client configures a connection to an rsync daemon module.
-// Construct directly with &Client{...}; zero-value fields use sensible defaults applied lazily during [Client.Connect] or [Client.OpenRoot].
+// Client is an rsync daemon seen as a filesystem.  It is configuration only: every operation dials its own connection (the protocol is one batch session per connection) and asks the daemon for no more than it needs, so a Client is safe for concurrent use.  Its zero-value fields use sensible defaults.
 type Client struct {
-	// Module is the rsync module name to connect to. Empty
-	// string enables root mode (all modules as top-level directories).
+	// Module is the rsync module name.  Empty string enables root mode,
+	// with the daemon's modules as top-level directories.
 	Module string
 
-	// Greeting is the greeting sent to the server. Zero-value fields
-	// are filled by [protocol.Greeting.ApplyDefaults].
+	// Greeting is sent to the server during the greeting exchange.
+	// Zero-value fields are filled by [protocol.Greeting.ApplyDefaults].
 	Greeting protocol.Greeting
 
-	// AuthUser is the username for module authentication. Empty
-	// string means anonymous access.
+	// AuthUser is the username for module authentication.  Empty string
+	// means anonymous access.
 	AuthUser string
 
-	// AuthResponse computes the auth response hash given
-	// the server's challenge and the negotiated digest algorithm.
-	// The returned raw hash bytes are base64-encoded by the
-	// library before sending. Nil means anonymous access (AuthUser
-	// must also be empty). Use [PasswordAuth] for the standard
-	// password+challenge digest flow.
-	AuthResponse func(digest string, challenge []byte) ([]byte, error)
+	// AuthResponse computes the auth response hash given the negotiated
+	// digest algorithm and the server's challenge (the text exactly as
+	// sent, which is what gets hashed).  Returns raw hash bytes (base64
+	// encoding is handled by the library).  Nil means anonymous access.
+	// Use [PasswordAuth] for the standard flow.
+	AuthResponse func(digest, challenge string) ([]byte, error)
 
 	// LogSink, if set, receives every log-level control frame the daemon
 	// emits except MSG_ERROR_XFER -- those are accumulated and attached to
-	// the transfer error instead, so a truncated stream names the daemon's
-	// actual diagnostic.  Used for observability only; it does not affect the
-	// transfer outcome.  The code is a protocol/mux message code (MsgInfo,
-	// MsgError, MsgWarning, the sibling log codes); MsgNoop is not delivered.
-	// The text is the wire payload verbatim (typically already
-	// newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
-	// than a `*ln` variant, which would add a second newline.
+	// the error of the operation instead.  It may be called concurrently
+	// when the Client is used concurrently.  The code is a protocol/mux
+	// message code, and the text is the wire payload verbatim (typically
+	// already newline-terminated), so log it with `log.Print` or
+	// `fmt.Fprint` rather than a `*ln` variant.
 	LogSink func(code uint8, text string)
 
-	// ConnectFunc creates a new connection to the rsync server.
-	// Required for root mode (Module == ""). The moduleName argument
-	// is the target module name, or empty string for a #list request.
-	// The caller is responsible for closing the returned ReadWriter.
-	//
-	// In root mode, each FS operation (listing modules, opening a
-	// module) gets its own connection -- the server closes the
-	// connection after #list, so a single persistent connection is
-	// not possible.
-	//
-	// When used with [Client.Connect] and a nil io.ReadWriter,
-	// ConnectFunc is called with the configured Module name to create
-	// the connection.
-	ConnectFunc func(moduleName string) (io.ReadWriter, error)
+	// Dial opens a connection to the daemon for one operation.  The module
+	// argument is the target module, or "" for a module listing.  The
+	// Client closes the connection when the operation is over.  A deadline
+	// or cancellation, if wanted, is set up here.
+	Dial func(module string) (io.ReadWriteCloser, error)
 }
 
-// PasswordAuth returns an AuthResponse function that computes the standard rsync auth hash: digest(password + challenge) using the negotiated algorithm.
-func PasswordAuth(password string) func(digest string, challenge []byte) ([]byte, error) {
-	return func(digest string, challenge []byte) ([]byte, error) {
-		return computeAuthHash(digest, password, challenge)
-	}
-}
+var (
+	_ fs.FS         = (*Client)(nil)
+	_ fs.ReadDirFS  = (*Client)(nil)
+	_ fs.StatFS     = (*Client)(nil)
+	_ fs.ReadLinkFS = (*Client)(nil)
+)
 
-// computeAuthHash computes the rsync auth response hash: digest(password + challenge).
-func computeAuthHash(digest string, password string, challenge []byte) ([]byte, error) {
-	var h hash.Hash
-	switch digest {
-	case "md4":
-		h = md4.New()
-	case "md5":
-		h = md5.New()
-	default:
-		return nil, fmt.Errorf("auth digest %q not supported", digest)
+// PasswordAuth returns an AuthResponse function that computes the standard rsync auth hash of password and challenge using the negotiated digest.  It serves both ends: a [ServerModule.AuthCallback] can use it to compute the response it expects.
+func PasswordAuth(password string) func(digest, challenge string) ([]byte, error) {
+	return func(digest, challenge string) ([]byte, error) {
+		return protocol.AuthHash(digest, password, challenge)
 	}
-	if _, err := io.WriteString(h, password); err != nil {
-		return nil, err
-	}
-	if _, err := h.Write(challenge); err != nil {
-		return nil, err
-	}
-	return h.Sum(nil), nil
 }
