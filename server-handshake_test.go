@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/crypto/md4"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
+	"github.com/values-conflict/go-rsyncfs/protocol/mux"
 )
 
 func TestHandleConnection_ModuleList(t *testing.T) {
@@ -584,4 +586,87 @@ func readLine(r io.Reader) (string, error) {
 		}
 		buf = append(buf, b[0])
 	}
+}
+
+// TestAuthDigests checks that each digest a greeting can settle on authenticates a [Client] to a [Server].
+func TestAuthDigests(t *testing.T) {
+	for _, digest := range protocol.SupportedAuthDigests() {
+		for _, version := range []int{27, 33} {
+			t.Run(fmt.Sprintf("%s at protocol %d", digest, version), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var used string
+					s, err := NewServer(&ServerModule{Name: "m", FS: testTree(), AuthCallback: func(_, d, challenge string) ([]byte, error) {
+						used = d
+						return PasswordAuth("s3cret")(d, challenge)
+					}})
+					if err != nil {
+						t.Fatalf("NewServer: %v", err)
+					}
+					s.Greeting.Digests = []string{digest}
+					dial, _ := dialServer(t, s)
+					c := &Client{Module: "m", Greeting: protocol.Greeting{Version: version}, Dial: dial, AuthUser: "u", AuthResponse: PasswordAuth("s3cret")}
+					if got, err := fs.ReadFile(c, "hello.txt"); err != nil || string(got) != "hello\n" {
+						t.Errorf("ReadFile = %q, %v", got, err)
+					}
+					synctest.Wait()
+					if used != digest {
+						t.Errorf("authenticated with %q, want %q", used, digest)
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestTransferChecksumSHA1 checks that a peer which offers only SHA-1 for transfers gets it, from the negotiation to the checksum which ends a file.
+func TestTransferChecksumSHA1(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := NewServer(&ServerModule{Name: "m", FS: testTree()})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		conn, server := BufPipe()
+		done := serve(t, s, server, conn)
+
+		// the handshake of a Client, but for the list of checksums
+		sess := &session{conn: conn, version: 31, ndx: &protocol.NdxState{}, recvNdx: &protocol.NdxState{}}
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(protocol.WriteGreeting(conn, protocol.Greeting{Version: 31, Digests: []string{"md5"}}))
+		_, err = protocol.ReadGreeting(conn)
+		must(err)
+		must(protocol.WriteModuleRequest(conn, "m"))
+		_, err = protocol.ReadAuthChallenge(conn)
+		must(err)
+		must(protocol.WriteArgs(conn, []string{"--server", "--sender", "-logDtpde.fxCv", ".", "m/big"}, 31))
+		sess.compatFlags, err = protocol.ReadCompatFlags(conn, 31)
+		must(err)
+		sess.varintFlist = true
+		algorithms, err := protocol.NegotiateAlgorithms(conn, []string{"sha1"}, nil)
+		must(err)
+		sess.checksum = algorithms.Checksum
+		sess.seed, err = protocol.ReadChecksumSeed(conn)
+		must(err)
+		sess.mr, sess.mw = mux.NewReader(conn), mux.NewWriter(conn)
+		sess.out, sess.in = sess.mw, &flushBeforeRead{inner: sess.mr, flush: sess.mw.Flush}
+		must(protocol.WriteInt32(sess.out, 0)) // no filter rules
+
+		entries, _, err := sess.readList(query{path: "big"})
+		must(err)
+		if len(entries) != 1 || sess.checksum != "sha1" {
+			t.Fatalf("listed %d entries with checksum %q", len(entries), sess.checksum)
+		}
+		f, err := newFile(sess, &fileInfo{}, "big")
+		must(err)
+		if got, err := io.ReadAll(f); err != nil || !bytes.Equal(got, testTree()["big"].Data) {
+			t.Errorf("ReadAll = %d bytes, %v", len(got), err)
+		}
+		if err := serverResult(t, done); err != nil {
+			t.Errorf("server: %v", err)
+		}
+	})
 }

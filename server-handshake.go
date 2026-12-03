@@ -148,7 +148,7 @@ func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
 	// algorithm negotiation -- happens only when CF_VARINT_FLIST_FLAGS is negotiated (upstream do_negotiated_strings); otherwise both sides default to md5 (proto >= 30) or md4 before
 	checksum := protocol.DefaultAlgorithms(version).Checksum
 	if compatFlags&protocol.CompatVarintFlistFlags != 0 {
-		checksums := protocol.SupportedDigests()
+		checksums := protocol.SupportedChecksums()
 		if req.checksumChoice {
 			checksums = nil
 		}

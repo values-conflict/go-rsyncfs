@@ -9,6 +9,7 @@ package rsyncfs
 // Every process is bound to a deadline, so a protocol desync fails the test rather than hanging it or leaving orphans behind.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -29,7 +30,9 @@ const (
 	// serveDirEnv switches the test binary into one-connection daemon mode, serving the named directory
 	serveDirEnv      = "RSYNCFS_TEST_SERVE_DIR"
 	servePasswordEnv = "RSYNCFS_TEST_SERVE_PASSWORD"
-	serveFailEnv     = "RSYNCFS_TEST_SERVE_FAIL" // a file which the server fails to read to the end
+	serveFailEnv     = "RSYNCFS_TEST_SERVE_FAIL"   // a file which the server fails to read to the end
+	serveDigestEnv   = "RSYNCFS_TEST_SERVE_DIGEST" // the auth digest the server insists on
+	serveOfferEnv    = "RSYNCFS_TEST_SERVE_OFFER"  // the one auth digest the server offers
 	// bridgeDaemonEnv and bridgeConfigEnv switch the test binary into a bridge to a real daemon
 	bridgeDaemonEnv = "RSYNCFS_TEST_BRIDGE_DAEMON"
 	bridgeConfigEnv = "RSYNCFS_TEST_BRIDGE_CONFIG"
@@ -84,12 +87,33 @@ func serveOne(conn io.ReadWriter, dir, password string) error {
 	}
 	if password != "" {
 		mod.AuthCallback = testAuthCallback(password)
+		if want := os.Getenv(serveDigestEnv); want != "" {
+			mod.AuthCallback = func(user, digest, challenge string) ([]byte, error) {
+				if digest != want {
+					return nil, fmt.Errorf("authenticating with %q, not %q", digest, want)
+				}
+				return testAuthCallback(password)(user, digest, challenge)
+			}
+		}
 	}
 	s, err := NewServer(mod)
 	if err != nil {
 		return err
 	}
+	if offer := os.Getenv(serveOfferEnv); offer != "" {
+		s.Greeting.Digests = []string{offer}
+	}
 	return s.HandleConnection(conn)
+}
+
+// askHardlinks rewrites the arguments a [Client] sends so that the daemon is also asked for -H and -c, which the Client itself has no use for.
+type askHardlinks struct{ io.ReadWriteCloser }
+
+func (c askHardlinks) Write(p []byte) (int, error) {
+	if _, err := c.ReadWriteCloser.Write(bytes.Replace(p, []byte("-logDtp"), []byte("-HclogDtp"), 1)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // rsyncPeer is one real rsync implementation (a binary, optionally pinned to an older protocol) to test against.

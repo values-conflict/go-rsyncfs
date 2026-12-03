@@ -18,6 +18,7 @@ type FlistWriter struct {
 	preserveLinks     bool
 	preserveHardlinks bool
 	alwaysChecksum    bool
+	checksumDigest    string // of the always_checksum values; "" means md4 or md5
 	id0Names          bool
 	safeFlist         bool
 	lastMode          uint32
@@ -68,6 +69,9 @@ func (w *FlistWriter) SetPreserveHardlinks(enabled bool) { w.preserveHardlinks =
 
 // SetAlwaysChecksum controls whether checksum fields are written.
 func (w *FlistWriter) SetAlwaysChecksum(enabled bool) { w.alwaysChecksum = enabled }
+
+// SetChecksumDigest names the digest of the always_checksum values, which is the negotiated one of [SupportedChecksums].  It only needs saying when that is not md4 or md5, whose lengths are the same.
+func (w *FlistWriter) SetChecksumDigest(digest string) { w.checksumDigest = digest }
 
 // WriteEntry writes a file list entry, matching upstream send_file_entry() field order and delta-encoding rules.  Hard link groups are written below protocol 30 (from the link count, device, and inode); from there on every entry is written as unlinked, whatever [FlistEntry.Hlinked] says.
 func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
@@ -285,7 +289,7 @@ func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
 
 	// checksum (always_checksum) -- proto < 28 sent a (null) checksum for every entry, not just regular files
 	if w.alwaysChecksum && ((e.Mode&0o170000) == 0o100000 || w.version < 28) {
-		n := flistChecksumLen(w.version)
+		n := flistChecksumLen(w.version, w.checksumDigest)
 		csum := e.Checksum
 		if len(csum) == 0 {
 			csum = make([]byte, n)

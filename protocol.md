@@ -268,7 +268,7 @@ Key changes:
 Security fix version number bump, digest name list on greeting becomes mandatory.  Source: `.upstream/clientserver.c:238-238`, `} else if (remote_protocol > 31) { ... }` (fatal error if omitted on proto > 31).
 
 Key changes:
-- **Digest name list mandatory:** The digest list has always been included in the greeting by modern rsync (`.upstream/compat.c:851-853` calls `get_default_nno_list()`).  For protocol 32+, omitting it is a fatal error (`.upstream/clientserver.c:234-240`, gate `remote_prot, `get_default_nno_list(&valid_auth_checksums, tmpbuf, MAX_NSTR_STRLEN, '\0'); ... io_printf(f_out, "@RSYNCD: %d.%d %s\n", protocol_version, our_sub, tmpbuf);`ocol > 31`).  For proto 30-31, it was optional (defaults to `md5`); for proto < 30, defaults to `md4`.
+- **Digest name list mandatory:** The digest list has always been included in the greeting by modern rsync (`.upstream/compat.c:860`, `get_default_nno_list(&valid_auth_checksums, tmpbuf, MAX_NSTR_STRLEN, '\0');`).  For protocol 32+, omitting it is a fatal error (`.upstream/clientserver.c:238`, `} else if (remote_protocol > 31) {`).  For proto 30-31, it was optional (defaults to `md5`); for proto < 30, defaults to `md4`.
 - **Security fixes:** Protocol version bumped for security reasons (CVE-related).
 
 ### Protocol 32 (rsync 3.5.0, 2026) -- security hardening
@@ -569,9 +569,9 @@ Trace for `rsync -av host::mod/ ./` (pull, proto 32).  Focus on the daemon socke
 - Both sides send their greeting simultaneously (simultaneous write, then read).
 - Parse version, subprotocol, and digest list.
 - Negotiate down to the lower version; subprotocol mismatch causes version downgrade.
-- Digest list: space-separated, client preference wins.
+- Digest list: space-separated, strongest first; each end chooses from its peer's list by its own order (see step 3).
 - Subprotocol value is always included in the greeting format string (`.upstream/compat.c:862`, `io_printf(f_out, "@RSYNCD: %d.%d %s\n", protocol_version, our_sub, tmpbuf);`, format `@RSYNCD: %d.%d %s\n`).  If the server's `sscanf` parse yields `remote_sub < 0` (parse failure), it is a fatal error for proto >= 30 (`.upstream/clientserver.c:221-228`, `if (remote_sub < 0) { ... }`) and defaults to 0 for proto < 30.
-- Digest list is always sent by modern rsync (`.upstream/compat.c:851-853` calls `get_default_nno_list()`).  For proto > 31 (proto 32+), omitting it, `get_default_nno_list(&valid_auth_checksums, tmpbuf, MAX_NSTR_STRLEN, '\0'); ... io_printf(f_out, "@RSYNCD: %d.%d %s\n", protocol_version, our_sub, tmpbuf);` is a fatal error (`.upstream/clientserver.c:238-238`, `} else if (remote_protocol > 31) { ... }`).  For proto 30-31, the receiver assumes `md5`; for proto < 30, it assumes `md4` (`.upstream/compat.c:556-557`, `else ... len = strlcpy(tmpbuf, protocol_version >= 30 ? "md5" : "md4", MAX_NSTR_STRLEN);`).
+- Digest list is always sent by modern rsync (`.upstream/compat.c:860`, `get_default_nno_list(&valid_auth_checksums, tmpbuf, MAX_NSTR_STRLEN, '\0');`).  For proto > 31 (proto 32+), omitting it is a fatal error (`.upstream/clientserver.c:238`, `} else if (remote_protocol > 31) {`).  For proto 30-31, the receiver assumes `md5`; for proto < 30, it assumes `md4` (`.upstream/compat.c:556-557`, `else ... len = strlcpy(tmpbuf, protocol_version >= 30 ? "md5" : "md4", MAX_NSTR_STRLEN);`).
 - **MOTD:** when the daemon's `motd file` option is set, the daemon sends the file's content immediately after its greeting (`.upstream/clientserver.c:188-202`, `if (motd && *motd) { ... write_sbuf(f_out, "\n");`).  Note the trailing `write_sbuf(f_out, "\n")` runs even when the file cannot be opened, so an unreadable motd file still produces a bare `\n` line after the greeting.  The client reads such lines in the module-response loop and drops them (see step 2).
 
 ### Step 2: Module selection (text)
@@ -612,8 +612,11 @@ mod/\n
 - hash input and output encoding (`.upstream/authenticate.c:122-126`, `sum_update(in, strlen(in)); ... base64_encode(buf, len, out, 0);`)
 - text comparison (`.upstream/authenticate.c:203`, `if (strcmp(pass, pass2) == 0) {`)
 
-**Digest selection:** the digest is negotiated from the greeting lists.  A peer which sent no list gets `md5` from protocol 30 on and `md4` below, and that implied `md4` is `CSUM_MD4_OLD`: the context is fed four zero bytes (a zero checksum seed) ahead of the password.  An `md4` which was named in a list is plain MD4.
+**Digest selection:** the digest is negotiated from the greeting lists.  A build with OpenSSL offers `sha512 sha256 sha1 md5 md4`, strongest first, and one without offers `md5 md4`.  Each end takes from its peer's list the entry which ranks highest in its own, so the two only agree when both lists are in the same order.  A module's `auth digest` setting refuses anything weaker than the digest it names.  A peer which sent no list gets `md5` from protocol 30 on and `md4` below, and that implied `md4` is `CSUM_MD4_OLD`: the context is fed four zero bytes (a zero checksum seed) ahead of the password.  An `md4` which was named in a list is plain MD4.
 
+- the list, in order (`.upstream/checksum.c:71-82`, `struct name_num_item valid_auth_checksums_items[] = { ... { CSUM_MD4, NNI_BUILTIN|NNI_EVP, "md4", NULL },`)
+- each end ranking by its own list (`.upstream/compat.c:353-354`, `ret = nni; ... best = nno->saw[nni->num];`)
+- the minimum a module requires (`.upstream/authenticate.c:319`, `if (got_rank < 0 || got_rank > floor_rank) {`)
 - implied choice (`.upstream/compat.c:879-881`, `else { ... md4_is_old = 1;`) and its conversion (`.upstream/compat.c:899-900`, `if (md4_is_old && valid_auth_checksums.negotiated_nni->num == CSUM_MD4) { ... valid_auth_checksums.negotiated_nni->num = CSUM_MD4_OLD;`)
 - the seed fed by the old variants (`.upstream/checksum.c:627-628`, `SIVAL(s, 0, seed); ... sum_update(s, 4);`)
 
@@ -1498,10 +1501,12 @@ The variant is chosen by version (`.upstream/checksum.c:143-148`, `if (protocol_
 | MD5 (non-OpenSSL, `proper_seed_order`) | 16 | `MD5(seed + data)` |
 | MD5 (non-OpenSSL, legacy) | 16 | `MD5(data + seed)`, the seed omitted when zero |
 | MD5 (OpenSSL) | 16 | `MD5(seed + data)` |
-| SHA-1/256/512 | 20/32/64 | `hash(seed + data)` |
+| SHA-1/256/512 | 20/32/64 | `hash(seed + data)`, the seed omitted when zero; the whole-file sum is unseeded |
 | XXH64/XXH3 | 8/16 | Seed as hash parameter |
 
 **`proper_seed_order`** is set via `CF_CHKSUM_SEED_FIX` compat flag (`.upstream/compat.c:768`, `proper_seed_order = compat_flags & CF_CHKSUM_SEED_FIX ? 1 : 0;`).
+
+**Block sum length:** the sender accepts an `s2length` up to the length of the negotiated digest, but the generator never asks for more than 16 bytes of one (`.upstream/generator.c:748`, `int max_s2length = MIN(SUM_LENGTH, xfer_sum_len);`).
 
 ### 12.4 Whole-file checksum (appended after each delta)
 

@@ -186,7 +186,7 @@ func (c *Client) handshake(s *session, q query) error {
 		s.varintFlist = flags&protocol.CompatVarintFlistFlags != 0
 		s.id0Names = flags&protocol.CompatId0Names != 0
 		if s.varintFlist {
-			algos, err := protocol.NegotiateAlgorithms(s.conn, protocol.SupportedDigests(), nil)
+			algos, err := protocol.NegotiateAlgorithms(s.conn, protocol.SupportedChecksums(), nil)
 			if err != nil {
 				return fmt.Errorf("negotiate algorithms: %w", err)
 			}

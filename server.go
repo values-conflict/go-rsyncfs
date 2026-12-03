@@ -52,6 +52,7 @@ type ServerModule struct {
 	// from username for the given challenge under the named digest, or an
 	// error to reject; [PasswordAuth] computes the expected response from a
 	// password.  Nil means no authentication is required for this module.
+	// The callback may reject a digest it finds too weak, as upstream's "auth digest" setting does.
 	AuthCallback func(username, digest, challenge string) ([]byte, error)
 }
 

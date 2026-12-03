@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"crypto/md5"
+	"crypto/sha1"
 	"encoding/binary"
 	"fmt"
 	"hash"
@@ -26,9 +27,9 @@ func Checksum1(data []byte) uint32 {
 // legacyMD4Version is the first protocol whose MD4 is computed correctly; see [legacyMD4].
 const legacyMD4Version = 27
 
-// Checksum2 computes the strong block checksum with the checksum seed, returning the first s2Length bytes of the digest.  The seed is a 4-byte little-endian value mixed into the digest only when non-zero.  For MD4 the seed is always appended after the data (hash(data || seed)), and below protocol 27 the MD4 itself is upstream's legacy variant.  For MD5 the seedFix flag (CF_CHKSUM_SEED_FIX negotiated) controls the order: true prepends the seed (hash(seed || data)), false appends it (hash(data || seed)).
+// Checksum2 computes the strong block checksum with the checksum seed, returning the first s2Length bytes of the digest.  The seed is a 4-byte little-endian value mixed into the digest only when non-zero.  For MD4 the seed is always appended after the data (hash(data || seed)), and below protocol 27 the MD4 itself is upstream's legacy variant.  For MD5 the seedFix flag (CF_CHKSUM_SEED_FIX negotiated) controls the order: true prepends the seed (hash(seed || data)), false appends it (hash(data || seed)).  SHA-1 always prepends it.
 //
-// Supported digest names: "md4", "md5".
+// Supported digest names are those of [SupportedChecksums].
 //
 // Source: .upstream/checksum.c, `void get_checksum2(char *buf, int32 len, char *sum)` -- the MD4 path copies data into a scratch buffer and appends the seed in place, so it is always data-then-seed regardless of proper_seed_order; only the MD5 path branches on it.
 func Checksum2(data []byte, digest string, version, s2Length int, seed int32, seedFix bool) []byte {
@@ -51,6 +52,9 @@ func Checksum2(data []byte, digest string, version, s2Length int, seed int32, se
 			before, after = seedBytes, nil
 		}
 		h = md5.New()
+	case "sha1":
+		before, after = seedBytes, nil
+		h = sha1.New()
 	default:
 		// unsupported digest
 		return nil
@@ -68,7 +72,7 @@ func truncate(sum []byte, n int) []byte {
 
 // NewFileHash returns the streaming form of the whole-file transfer checksum the sender appends after each delta.  The receiver rebuilds the file, feeds it through this, and compares, so it mirrors upstream's sum_init/sum_update/sum_end for the negotiated protocol version.  From proto 30 on it ignores the seed (a plain digest of the content).  Below that the MD4 context is always fed the seed first (even a zero one), so the digest is MD4(seed || data), and below protocol 27 it is upstream's legacy MD4 variant.
 //
-// Supported digest names: "md4", "md5" (only md4 applies below proto 30).
+// Supported digest names are those of [SupportedChecksums] (only md4 applies below proto 30).
 //
 // Source: .upstream/checksum.c, `int sum_init(struct name_num_item *nni, int seed)` -- the CSUM_MD4_OLD, CSUM_MD4_BUSTED, and CSUM_MD4_ARCHAIC cases feed the seed in.
 func NewFileHash(digest string, version int, seed int32) (hash.Hash, error) {
@@ -85,6 +89,8 @@ func NewFileHash(digest string, version int, seed int32) (hash.Hash, error) {
 		}
 	case "md5":
 		h = md5.New()
+	case "sha1":
+		h = sha1.New()
 	default:
 		return nil, fmt.Errorf("checksum %q not supported", digest)
 	}
@@ -101,10 +107,9 @@ func FileChecksum(data []byte, digest string, version int, seed int32) []byte {
 	return h.Sum(nil)
 }
 
-// SupportedDigests returns the list of checksum algorithms this library supports,
-// in preference order (strongest first).
-func SupportedDigests() []string {
-	return []string{"md5", "md4"}
+// SupportedChecksums returns the transfer checksums offered in negotiation, in upstream's order of preference (valid_checksums).
+func SupportedChecksums() []string {
+	return []string{"md5", "md4", "sha1"}
 }
 
 // SumHead is the checksum header sent before block checksums.
@@ -144,7 +149,9 @@ func maxBlockLength(version int) int32 {
 	return 1 << 29
 }
 
-// MaxStrongHashLength is the longest digest length this library supports (md4 and md5 are both 16 bytes), used to bound a peer-supplied s2length.
+// MaxStrongHashLength bounds a peer-supplied s2length.  Upstream accepts up to the length of the negotiated digest, but its generator never asks for more than this (upstream SUM_LENGTH).
+//
+// Source: .upstream/generator.c:748, `int max_s2length = MIN(SUM_LENGTH, xfer_sum_len);`.
 const MaxStrongHashLength = 16
 
 // ReadSumHead reads a SumHead from r in wire format, rejecting out-of-range values the way upstream read_sum_head does before any of them are used (a malicious peer's sum struct must fail the connection with a clean error, not corrupt a downstream allocation or hash search).

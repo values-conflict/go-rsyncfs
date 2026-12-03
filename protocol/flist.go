@@ -1,6 +1,9 @@
 package protocol
 
-import "io"
+import (
+	"crypto/sha1"
+	"io"
+)
 
 // MaxPathLen is the longest filename the parser will accept, mirroring upstream MAXPATHLEN (rsync.h).  recv_file_entry's overflow guard rejects a name whose reassembled length would exceed it, so a peer cannot make us allocate a giant name buffer from a crafted length field.
 const MaxPathLen = 4096
@@ -52,14 +55,17 @@ func carriesRdev(mode uint32, version int, devices, specials bool) bool {
 	return false
 }
 
-// flistChecksumLen is the number of bytes of each always_checksum value in a file list: both MD4 and MD5 digests whole, except that below protocol 21 (CSUM_MD4_ARCHAIC) the list carries only two bytes.
+// flistChecksumLen is the number of bytes of each always_checksum value in a file list: the whole of a digest of the negotiated type, except that below protocol 21 (CSUM_MD4_ARCHAIC) the list carries only two bytes.
 //
-// Source: .upstream/checksum.c, `return flist_csum ? 2 : MD4_DIGEST_LEN;`.
-func flistChecksumLen(version int) int {
-	if version < 21 {
+// Source: .upstream/checksum.c:240, `return flist_csum ? 2 : MD4_DIGEST_LEN;`.
+func flistChecksumLen(version int, digest string) int {
+	switch {
+	case version < 21:
 		return 2
+	case digest == "sha1":
+		return sha1.Size
 	}
-	return 16
+	return 16 // md4 and md5
 }
 
 // packRdev packs a device major/minor pair into the legacy 32-bit dev_t layout used by the pre-28 device encoding (major in the high bits).

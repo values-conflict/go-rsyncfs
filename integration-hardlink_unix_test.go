@@ -14,16 +14,6 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// askHardlinks rewrites the arguments a [Client] sends so that the daemon is also asked for -H and -c, which the Client itself has no use for.
-type askHardlinks struct{ io.ReadWriteCloser }
-
-func (c askHardlinks) Write(p []byte) (int, error) {
-	if _, err := c.ReadWriteCloser.Write(bytes.Replace(p, []byte("-logDtp"), []byte("-HclogDtp"), 1)); err != nil {
-		return 0, err
-	}
-	return len(p), nil
-}
-
 // TestIntegration_FlistHardlinks reads the file list of a real daemon which was asked to report hard links, and compares it with the directory it serves.
 func TestIntegration_FlistHardlinks(t *testing.T) {
 	if testing.Short() {

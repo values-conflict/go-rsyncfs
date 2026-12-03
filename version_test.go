@@ -16,7 +16,7 @@ import (
 func pinnedVersionClient(version int) Client {
 	return Client{
 		Module:   "testmod",
-		Greeting: protocol.Greeting{Version: version, SubProtocol: 0, Digests: protocol.SupportedDigests()},
+		Greeting: protocol.Greeting{Version: version, SubProtocol: 0, Digests: protocol.SupportedAuthDigests()},
 	}
 }
 
@@ -49,7 +49,7 @@ func pinnedVersionServer(t *testing.T, version int) *Server {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	s.Greeting = protocol.Greeting{Version: version, SubProtocol: 0, Digests: protocol.SupportedDigests()}
+	s.Greeting = protocol.Greeting{Version: version, SubProtocol: 0, Digests: protocol.SupportedAuthDigests()}
 	return s
 }
 
@@ -82,8 +82,8 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 						t.Errorf("version = %d, want %d (min of %d and %d)", sess.version, want, n, m)
 					}
 					// both sides advertise the same digest list in the same order, so the client's first entry always wins
-					if sess.digest != "md5" {
-						t.Errorf("digest = %q, want md5", sess.digest)
+					if sess.digest != "sha512" {
+						t.Errorf("digest = %q, want sha512", sess.digest)
 					}
 					wantChecksum := "md4"
 					if want >= 30 {
@@ -500,7 +500,7 @@ func TestVersionFallback_ModNsec(t *testing.T) {
 				if err != nil {
 					t.Fatalf("NewServer: %v", err)
 				}
-				s.Greeting = protocol.Greeting{Version: tc.version, SubProtocol: 0, Digests: protocol.SupportedDigests()}
+				s.Greeting = protocol.Greeting{Version: tc.version, SubProtocol: 0, Digests: protocol.SupportedAuthDigests()}
 				dial, _ := dialServer(t, s)
 				c := pinnedVersionClient(tc.version)
 				c.Dial = dial

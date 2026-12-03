@@ -20,6 +20,7 @@ type FlistReader struct {
 	preserveLinks     bool
 	preserveHardlinks bool
 	alwaysChecksum    bool
+	checksumDigest    string // of the always_checksum values; "" means md4 or md5
 	incRecurse        bool
 	used              int                  // entries read so far; the hlink reference bound
 	hlinkHeads        map[int32]FlistEntry // the first entry of each hard link group, by index
@@ -72,6 +73,9 @@ func (r *FlistReader) SetPreserveHardlinks(enabled bool) { r.preserveHardlinks =
 
 // SetAlwaysChecksum controls whether checksum fields are read.
 func (r *FlistReader) SetAlwaysChecksum(enabled bool) { r.alwaysChecksum = enabled }
+
+// SetChecksumDigest names the digest of the always_checksum values, which is the negotiated one of [SupportedChecksums].  It only needs saying when that is not md4 or md5, whose lengths are the same.
+func (r *FlistReader) SetChecksumDigest(digest string) { r.checksumDigest = digest }
 
 // SetIncRecurse selects the numbering of the first file list of an incremental recursion, which starts at 1 rather than 0.  Hard link references are in terms of that numbering.
 //
@@ -437,7 +441,7 @@ func (r *FlistReader) readEntryBody(xflags int) (*FlistEntry, error) {
 
 	// checksum (always_checksum) -- proto < 28 sent a (null) checksum for every entry, not just regular files
 	if r.alwaysChecksum && ((entry.Mode&0o170000) == 0o100000 || r.version < 28) {
-		csum := make([]byte, flistChecksumLen(r.version))
+		csum := make([]byte, flistChecksumLen(r.version, r.checksumDigest))
 		if _, err := io.ReadFull(r.r, csum); err != nil {
 			return nil, err
 		}

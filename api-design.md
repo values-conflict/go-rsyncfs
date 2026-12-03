@@ -193,7 +193,7 @@ type Greeting struct {
 func ParseGreeting(line string) (*Greeting, error)
 func (g *Greeting) String() string // "@RSYNCD: V.S d1 d2\n"
 
-// ApplyDefaults fills zero-value fields: Version -> CurrentProtocolVersion, SubProtocol -> 0, Digests -> SupportedDigests().  Idempotent.
+// ApplyDefaults fills zero-value fields: Version -> CurrentProtocolVersion, SubProtocol -> 0, Digests -> SupportedAuthDigests().  Idempotent.
 func (g *Greeting) ApplyDefaults()
 
 // Negotiate picks the best common version and digest between two greetings.
@@ -209,10 +209,13 @@ Challenges are text: the response hashes them exactly as they appear on the wire
 // DigestLegacyMD4 is the auth digest negotiated below proto 30 when one side sent no digest list: MD4 fed four zero bytes ahead of the data.  It is never listed in a greeting.
 const DigestLegacyMD4 = "md4-legacy"
 
+// SupportedAuthDigests returns the digests a daemon greeting offers for authentication, strongest first (upstream valid_auth_checksums).  Each end chooses from its peer's list by the order of its own, so lists have to agree on that order.
+func SupportedAuthDigests() []string
+
 // NewAuthChallenge returns a fresh random challenge in its wire form.
 func NewAuthChallenge() (string, error)
 
-// AuthHash computes digest(password + challenge) for "md4", "md5", or DigestLegacyMD4.
+// AuthHash computes digest(password + challenge) for any of SupportedAuthDigests, or DigestLegacyMD4.
 func AuthHash(digest, password, challenge string) ([]byte, error)
 ```
 
@@ -380,14 +383,14 @@ type SumHead struct {
 func WriteSumHead(w io.Writer, sh SumHead, version int) error
 func ReadSumHead(r io.Reader, version int) (SumHead, error) // rejects out-of-range values (upstream read_sum_head guards)
 
-// MaxStrongHashLength bounds a peer-supplied s2length (the longest digest this library supports; md4 and md5 are both 16 bytes).
+// MaxStrongHashLength bounds a peer-supplied s2length.  Upstream accepts up to the length of the negotiated digest, but its generator never asks for more than this (upstream SUM_LENGTH).
 const MaxStrongHashLength = 16
 
 // Checksum1 computes the rsync rolling checksum (Adler-32-inspired) over *signed* bytes, with s1 in the low 16 bits and s2 in the high 16 bits.
 func Checksum1(data []byte) uint32
 
 // Checksum2 computes the strong block hash with seed, truncated to s2Length.
-// The seed is only mixed in when non-zero.  MD4 appends it, and below proto 27 is upstream's legacy MD4 variant.  MD5 prepends it when seedFix (CF_CHKSUM_SEED_FIX) is set and appends it otherwise.
+// The seed is only mixed in when non-zero.  MD4 appends it, and below proto 27 is upstream's legacy MD4 variant.  MD5 prepends it when seedFix (CF_CHKSUM_SEED_FIX) is set and appends it otherwise.  SHA-1 prepends it.
 func Checksum2(data []byte, digest string, version, s2Length int, seed int32, seedFix bool) []byte
 
 // NewFileHash returns the whole-file transfer checksum the sender appends after each delta, in streaming form.  Below proto 30 it is MD4(seed + data) (the legacy variant below proto 27); from proto 30 on it is the unseeded digest of the data.
@@ -396,8 +399,8 @@ func NewFileHash(digest string, version int, seed int32) (hash.Hash, error)
 // FileChecksum is the NewFileHash digest of data, or nil for an unsupported digest.
 func FileChecksum(data []byte, digest string, version int, seed int32) []byte
 
-// SupportedDigests returns the list of checksum algorithms this library supports.
-func SupportedDigests() []string
+// SupportedChecksums returns the transfer checksums offered in negotiation, in upstream's order of preference.
+func SupportedChecksums() []string
 ```
 
 ### Delta stream
@@ -497,6 +500,7 @@ func (r *FlistReader) SetPreserveSpecials(enabled bool) // rdev fields of FIFOs 
 func (r *FlistReader) SetPreserveLinks(enabled bool)
 func (r *FlistReader) SetPreserveHardlinks(enabled bool)
 func (r *FlistReader) SetAlwaysChecksum(enabled bool)
+func (r *FlistReader) SetChecksumDigest(digest string) // of those checksums, if not md4 or md5
 func (r *FlistReader) SetIncRecurse(enabled bool) // number the list from 1, as the first of an incremental recursion
 
 // FlistWriter writes file list entries to a writer.
@@ -513,6 +517,7 @@ func (w *FlistWriter) SetSafeFlist(enabled bool)        // CF_SAFE_FLIST negotia
 func (w *FlistWriter) SetPreserveLinks(enabled bool)
 func (w *FlistWriter) SetPreserveHardlinks(enabled bool)
 func (w *FlistWriter) SetAlwaysChecksum(enabled bool)
+func (w *FlistWriter) SetChecksumDigest(digest string) // of those checksums, if not md4 or md5
 func (w *FlistWriter) SetID0Names(enabled bool)
 func (w *FlistWriter) WriteIDLists() error          // uid list then gid list, after the end marker
 func (w *FlistWriter) WriteIOErrorTrailer(ioError int) error
@@ -721,6 +726,8 @@ type ServerModule struct {
     // from username for the given challenge under the named digest, or an
     // error to reject; PasswordAuth computes the expected response from a
     // password.  Nil means no authentication is required for this module.
+    // The callback may reject a digest it finds too weak, as upstream's
+    // "auth digest" setting does.
     AuthCallback func(username, digest, challenge string) ([]byte, error)
 }
 

@@ -3,6 +3,8 @@
 
 - should we summarize the relevant tianonfmt rules here somewhere so they're easier/quicker to reference?  maybe make the upstream tianonfmt docs themselves tighter somehow?
 
+- upstream prefers the xxHash transfer checksums; are those worth a third-party dependency?
+
 - add the access control callback (a `hosts allow/deny` equivalent) which `goals.md` calls for, or change the goal
   - a caller can already filter by address before `HandleConnection`, but not per module; the library never sees the address, so how should it reach the callback?
 
