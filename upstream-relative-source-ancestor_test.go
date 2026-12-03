@@ -13,47 +13,50 @@ import (
 	"slices"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 )
 
 func TestUpstream_RelativeSourceAncestor(t *testing.T) {
-	link := func(target string) *fstest.MapFile {
-		return &fstest.MapFile{Mode: fs.ModeSymlink | 0o777, Data: []byte(target)}
-	}
-	s, err := NewServer(&ServerModule{Name: "mod", FS: fstest.MapFS{
-		"real/My_Documents/marker": &fstest.MapFile{Data: []byte("source contents\n")},
-		"relative-home":            link("real"),
-		"outside-link":             link("../outside"),
-		"ancestor-link":            link(".."),
-	}})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	dial, _ := dialServer(t, s)
-	c := &Client{Module: "mod", Dial: dial}
-
-	for _, tt := range []struct {
-		q    query
-		want []string
-	}{
-		{query{path: "relative-home/My_Documents", contents: true}, []string{".", "marker"}},
-		{query{path: "relative-home/My_Documents/marker"}, []string{"marker"}},
-		{query{path: "relative-home", contents: true}, []string{".", "My_Documents"}},
-		{query{path: "outside-link", contents: true}, nil},
-		{query{path: "outside-link/marker"}, nil},
-		{query{path: "ancestor-link", contents: true}, nil},
-	} {
-		entries, _, err := c.list(tt.q)
+	synctest.Test(t, func(t *testing.T) {
+		link := func(target string) *fstest.MapFile {
+			return &fstest.MapFile{Mode: fs.ModeSymlink | 0o777, Data: []byte(target)}
+		}
+		s, err := NewServer(&ServerModule{Name: "mod", FS: fstest.MapFS{
+			"real/My_Documents/marker": &fstest.MapFile{Data: []byte("source contents\n")},
+			"relative-home":            link("real"),
+			"outside-link":             link("../outside"),
+			"ancestor-link":            link(".."),
+		}})
 		if err != nil {
-			t.Errorf("list(%+v): %v", tt.q, err)
-			continue
+			t.Fatalf("NewServer: %v", err)
 		}
-		var got []string
-		for _, e := range entries {
-			got = append(got, e.Name)
+		dial, _ := dialServer(t, s)
+		c := &Client{Module: "mod", Dial: dial}
+
+		for _, tt := range []struct {
+			q    query
+			want []string
+		}{
+			{query{path: "relative-home/My_Documents", contents: true}, []string{".", "marker"}},
+			{query{path: "relative-home/My_Documents/marker"}, []string{"marker"}},
+			{query{path: "relative-home", contents: true}, []string{".", "My_Documents"}},
+			{query{path: "outside-link", contents: true}, nil},
+			{query{path: "outside-link/marker"}, nil},
+			{query{path: "ancestor-link", contents: true}, nil},
+		} {
+			entries, _, err := c.list(tt.q)
+			if err != nil {
+				t.Errorf("list(%+v): %v", tt.q, err)
+				continue
+			}
+			var got []string
+			for _, e := range entries {
+				got = append(got, e.Name)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("list(%+v) = %q, want %q", tt.q, got, tt.want)
+			}
 		}
-		slices.Sort(got)
-		if !slices.Equal(got, tt.want) {
-			t.Errorf("list(%+v) = %q, want %q", tt.q, got, tt.want)
-		}
-	}
+	})
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 )
 
@@ -76,14 +77,22 @@ func crossClient(t *testing.T, s *Server) *Client {
 	return &Client{Module: crossModuleName, Dial: dial}
 }
 
+// crossRun runs a subtest in a [synctest] bubble, with a client of its own for s.
+func crossRun(t *testing.T, s *Server, name string, f func(t *testing.T, sess *Client)) {
+	t.Run(name, func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f(t, crossClient(t, s))
+		})
+	})
+}
+
 // TestCross_FullDirectoryTree pulls the entire embedded fixture tree -- root files plus nested subdirectories -- over the wire and verifies every byte, and that the file-list-reported sizes match.
 func TestCross_FullDirectoryTree(t *testing.T) {
 	s := crossServer(t, fixtureServerFS(t))
-	sess := crossClient(t, s)
 
 	want := embeddedFixtureFiles(t)
 	for name, data := range want {
-		t.Run(name, func(t *testing.T) {
+		crossRun(t, s, name, func(t *testing.T, sess *Client) {
 			f, err := sess.Open(name)
 			if err != nil {
 				t.Fatalf("Open(%q): %v", name, err)
@@ -115,9 +124,8 @@ func TestCross_Symlinks(t *testing.T) {
 	m["link-root.txt"] = &fstest.MapFile{Data: []byte("hello.txt"), Mode: fs.ModeSymlink, ModTime: crossFixtureTime}
 	m["sub/link-sub.txt"] = &fstest.MapFile{Data: []byte("notes.txt"), Mode: fs.ModeSymlink, ModTime: crossFixtureTime}
 	s := crossServer(t, m)
-	sess := crossClient(t, s)
 
-	checkLink := func(name, wantTarget string) {
+	checkLink := func(t *testing.T, sess *Client, name, wantTarget string) {
 		t.Helper()
 		target, err := fs.ReadLink(sess, name)
 		if err != nil {
@@ -138,13 +146,13 @@ func TestCross_Symlinks(t *testing.T) {
 			t.Fatalf("Lstat(%q).Size() = %d, want %d", name, info.Size(), len(wantTarget))
 		}
 	}
-	t.Run("root symlink", func(t *testing.T) {
-		checkLink("link-root.txt", "hello.txt")
+	crossRun(t, s, "root symlink", func(t *testing.T, sess *Client) {
+		checkLink(t, sess, "link-root.txt", "hello.txt")
 	})
-	t.Run("subdirectory symlink", func(t *testing.T) {
-		checkLink("sub/link-sub.txt", "notes.txt")
+	crossRun(t, s, "subdirectory symlink", func(t *testing.T, sess *Client) {
+		checkLink(t, sess, "sub/link-sub.txt", "notes.txt")
 	})
-	t.Run("link target readable", func(t *testing.T) {
+	crossRun(t, s, "link target readable", func(t *testing.T, sess *Client) {
 		f, err := sess.Open("hello.txt")
 		if err != nil {
 			t.Fatalf("Open(hello.txt): %v", err)
@@ -168,10 +176,9 @@ func TestCross_LargeFile(t *testing.T) {
 		t.Fatalf("fixture guard: large.bin is %d bytes, must exceed one %d-byte block", len(want["large.bin"]), blockSize)
 	}
 	s := crossServer(t, fixtureServerFS(t))
-	sess := crossClient(t, s)
 
 	for _, name := range []string{"binary.bin", "large.bin"} {
-		t.Run(name, func(t *testing.T) {
+		crossRun(t, s, name, func(t *testing.T, sess *Client) {
 			f, err := sess.Open(name)
 			if err != nil {
 				t.Fatalf("Open(%q): %v", name, err)
@@ -204,9 +211,8 @@ func TestCross_EmptyDirAndFile(t *testing.T) {
 		t.Fatalf("WriteFile(empty.txt): %v", err)
 	}
 	s := crossServer(t, os.DirFS(root))
-	sess := crossClient(t, s)
 
-	checkEmptyDir := func(name string) {
+	checkEmptyDir := func(t *testing.T, sess *Client, name string) {
 		t.Helper()
 		d, err := sess.Open(name)
 		if err != nil {
@@ -228,13 +234,13 @@ func TestCross_EmptyDirAndFile(t *testing.T) {
 			t.Fatalf("Close(%q): %v", name, err)
 		}
 	}
-	t.Run("empty directory", func(t *testing.T) {
-		checkEmptyDir("empty")
+	crossRun(t, s, "empty directory", func(t *testing.T, sess *Client) {
+		checkEmptyDir(t, sess, "empty")
 	})
-	t.Run("nested empty directory", func(t *testing.T) {
-		checkEmptyDir("nested/empty")
+	crossRun(t, s, "nested empty directory", func(t *testing.T, sess *Client) {
+		checkEmptyDir(t, sess, "nested/empty")
 	})
-	t.Run("empty file", func(t *testing.T) {
+	crossRun(t, s, "empty file", func(t *testing.T, sess *Client) {
 		f, err := sess.Open("empty.txt")
 		if err != nil {
 			t.Fatalf("Open(empty.txt): %v", err)
@@ -254,40 +260,42 @@ func TestCross_EmptyDirAndFile(t *testing.T) {
 // The backing tree is a real temp directory rather than an fstest.MapFS:
 // synthetic MapFS directories have no ModTime, and the server's zero-time normalization would stamp each connection's walk with a different time.Now(), which TestFS's cross-operation metadata comparisons reject.
 func TestCross_FstestTestFS(t *testing.T) {
-	root := t.TempDir()
-	write := func(name string, data []byte) {
-		t.Helper()
-		p := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatalf("MkdirAll(%s): %v", name, err)
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		write := func(name string, data []byte) {
+			t.Helper()
+			p := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatalf("MkdirAll(%s): %v", name, err)
+			}
+			if err := os.WriteFile(p, data, 0o644); err != nil {
+				t.Fatalf("WriteFile(%s): %v", name, err)
+			}
+			if err := os.Chtimes(p, crossFixtureTime, crossFixtureTime); err != nil {
+				t.Fatalf("Chtimes(%s): %v", name, err)
+			}
 		}
-		if err := os.WriteFile(p, data, 0o644); err != nil {
-			t.Fatalf("WriteFile(%s): %v", name, err)
+		for name, data := range embeddedFixtureFiles(t) {
+			write(name, data)
 		}
-		if err := os.Chtimes(p, crossFixtureTime, crossFixtureTime); err != nil {
-			t.Fatalf("Chtimes(%s): %v", name, err)
+		// an empty directory, which fstest.MapFS cannot express at all
+		if err := os.Mkdir(filepath.Join(root, "empty"), 0o755); err != nil {
+			t.Fatalf("Mkdir(empty): %v", err)
 		}
-	}
-	for name, data := range embeddedFixtureFiles(t) {
-		write(name, data)
-	}
-	// An empty directory, which fstest.MapFS cannot express at all.
-	if err := os.Mkdir(filepath.Join(root, "empty"), 0o755); err != nil {
-		t.Fatalf("Mkdir(empty): %v", err)
-	}
-	if err := os.Chtimes(filepath.Join(root, "empty"), crossFixtureTime, crossFixtureTime); err != nil {
-		t.Fatalf("Chtimes(empty): %v", err)
-	}
-	// A symlink; go:embed cannot carry one into the fixtures.
-	if err := os.Symlink("hello.txt", filepath.Join(root, "link.txt")); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
+		if err := os.Chtimes(filepath.Join(root, "empty"), crossFixtureTime, crossFixtureTime); err != nil {
+			t.Fatalf("Chtimes(empty): %v", err)
+		}
+		// a symlink; go:embed cannot carry one into the fixtures
+		if err := os.Symlink("hello.txt", filepath.Join(root, "link.txt")); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
 
-	s := crossServer(t, os.DirFS(root))
-	sess := crossClient(t, s)
+		s := crossServer(t, os.DirFS(root))
+		sess := crossClient(t, s)
 
-	// only top-level names: TestFS's fs.Sub sub-test needs an Open method on directory files, which the module file API does not provide
-	if err := fstest.TestFS(sess, "hello.txt", "large.bin", "sub", "empty", "link.txt"); err != nil {
-		t.Fatalf("fstest.TestFS: %v", err)
-	}
+		// only top-level names: TestFS's fs.Sub sub-test needs an Open method on directory files, which the module file API does not provide
+		if err := fstest.TestFS(sess, "hello.txt", "large.bin", "sub", "empty", "link.txt"); err != nil {
+			t.Fatalf("fstest.TestFS: %v", err)
+		}
+	})
 }

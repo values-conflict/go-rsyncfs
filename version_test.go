@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
@@ -24,6 +25,21 @@ func pinnedSession(version int, conn io.ReadWriteCloser) (*session, error) {
 	c := pinnedVersionClient(version)
 	c.Dial = dialOnce(conn)
 	return c.connect(query{path: ".", contents: true})
+}
+
+// finishPinned takes the rest of a [pinnedSession] and checks that the server has no complaint.
+func finishPinned(t *testing.T, sess *session, done <-chan error) {
+	t.Helper()
+	if _, _, err := sess.readList(query{path: ".", contents: true}); err != nil {
+		t.Fatalf("read file list: %v", err)
+	}
+	if err := sess.finish(); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	sess.close() // flushes the last of the goodbye
+	if err := serverResult(t, done); err != nil {
+		t.Errorf("server: %v", err)
+	}
 }
 
 // pinnedVersionServer returns a Server whose greeting advertises exactly version, serving the testmod module from [testModuleFS].
@@ -46,66 +62,52 @@ func TestVersionMatrix_Negotiated(t *testing.T) {
 		servers = append(servers, m)
 	}
 
-	doneChs := make(chan error, 1024)
-	total := 0
 	for _, n := range servers {
 		for _, m := range servers {
-			total++
 			t.Run(strconv.Itoa(n)+"-x-"+strconv.Itoa(m), func(t *testing.T) {
-				serverEnd, clientEnd := BufPipe()
-				go func() {
-					defer serverEnd.Close()
-					doneChs <- serverFor[m].HandleConnection(serverEnd)
-				}()
-				defer clientEnd.Close()
+				synctest.Test(t, func(t *testing.T) {
+					serverEnd, clientEnd := BufPipe()
+					done := serve(t, serverFor[m], serverEnd, clientEnd)
 
-				sess, err := pinnedSession(n, clientEnd)
-				if err != nil {
-					t.Fatalf("Connect: %v", err)
-				}
+					sess, err := pinnedSession(n, clientEnd)
+					if err != nil {
+						t.Fatalf("Connect: %v", err)
+					}
 
-				want := n
-				if m < n {
-					want = m
-				}
-				if sess.version != want {
-					t.Errorf("version = %d, want %d (min of %d and %d)", sess.version, want, n, m)
-				}
-				// both sides advertise the same digest list in the same order, so the client's first entry always wins
-				if sess.digest != "md5" {
-					t.Errorf("digest = %q, want md5", sess.digest)
-				}
-				wantChecksum := "md4"
-				if want >= 30 {
-					wantChecksum = "md5"
-				}
-				if sess.checksum != wantChecksum {
-					t.Errorf("checksum = %q, want %q", sess.checksum, wantChecksum)
-				}
-				if sess.varintFlist != (want >= 30) {
-					t.Errorf("varintFlist = %v, want %v", sess.varintFlist, want >= 30)
-				}
-				// the client's output is raw below proto 30, muxed from there on (the daemon's output is muxed on every version)
-				if (sess.mw != nil) != (want >= 30) {
-					t.Errorf("mux writer present = %v, want %v", sess.mw != nil, want >= 30)
-				}
-				if sess.mr == nil {
-					t.Error("mux reader = nil, want one")
-				}
-				if sess.seed == 0 {
-					t.Error("seed = 0, want non-zero")
-				}
+					want := n
+					if m < n {
+						want = m
+					}
+					if sess.version != want {
+						t.Errorf("version = %d, want %d (min of %d and %d)", sess.version, want, n, m)
+					}
+					// both sides advertise the same digest list in the same order, so the client's first entry always wins
+					if sess.digest != "md5" {
+						t.Errorf("digest = %q, want md5", sess.digest)
+					}
+					wantChecksum := "md4"
+					if want >= 30 {
+						wantChecksum = "md5"
+					}
+					if sess.checksum != wantChecksum {
+						t.Errorf("checksum = %q, want %q", sess.checksum, wantChecksum)
+					}
+					if sess.varintFlist != (want >= 30) {
+						t.Errorf("varintFlist = %v, want %v", sess.varintFlist, want >= 30)
+					}
+					// the client's output is raw below proto 30, muxed from there on (the daemon's output is muxed on every version)
+					if (sess.mw != nil) != (want >= 30) {
+						t.Errorf("mux writer present = %v, want %v", sess.mw != nil, want >= 30)
+					}
+					if sess.mr == nil {
+						t.Error("mux reader = nil, want one")
+					}
+					if sess.seed == 0 {
+						t.Error("seed = 0, want non-zero")
+					}
+					finishPinned(t, sess, done)
+				})
 			})
-		}
-	}
-
-	// drain every server-side goroutine: closing the client end unblocks the selector loop, so all of them must exit
-	for i := 0; i < total; i++ {
-		select {
-		case serr := <-doneChs:
-			t.Logf("server connection %d returned: %v", i+1, serr)
-		case <-time.After(10 * time.Second):
-			t.Fatalf("server connection %d/%d did not exit", i+1, total)
 		}
 	}
 }
@@ -117,55 +119,43 @@ func TestVersionCompatFlags(t *testing.T) {
 		protocol.CompatChksumSeedFix |
 		protocol.CompatVarintFlistFlags
 
-	doneChs := make(chan error, 1024)
-	total := 0
 	for v := protocol.MinProtocolVersion; v <= protocol.CurrentProtocolVersion; v++ {
-		total++
 		t.Run(strconv.Itoa(v), func(t *testing.T) {
-			serverEnd, clientEnd := BufPipe()
-			go func() {
-				defer serverEnd.Close()
-				doneChs <- pinnedVersionServer(t, v).HandleConnection(serverEnd)
-			}()
-			defer clientEnd.Close()
+			synctest.Test(t, func(t *testing.T) {
+				serverEnd, clientEnd := BufPipe()
+				done := serve(t, pinnedVersionServer(t, v), serverEnd, clientEnd)
 
-			sess, err := pinnedSession(v, clientEnd)
-			if err != nil {
-				t.Fatalf("Connect: %v", err)
-			}
+				sess, err := pinnedSession(v, clientEnd)
+				if err != nil {
+					t.Fatalf("Connect: %v", err)
+				}
 
-			if v < 30 {
-				if sess.compatFlags != 0 {
-					t.Errorf("compatFlags = 0x%x, want 0 (no exchange below proto 30)", sess.compatFlags)
+				if v < 30 {
+					if sess.compatFlags != 0 {
+						t.Errorf("compatFlags = 0x%x, want 0 (no exchange below proto 30)", sess.compatFlags)
+					}
+					if sess.varintFlist || sess.id0Names {
+						t.Errorf("varintFlist=%v id0Names=%v, want both false below proto 30",
+							sess.varintFlist, sess.id0Names)
+					}
+				} else {
+					if sess.compatFlags != wantFlags {
+						t.Errorf("compatFlags = 0x%x, want 0x%x (client_info .fxCv against server capabilities)",
+							sess.compatFlags, wantFlags)
+					}
+					if !sess.varintFlist {
+						t.Error("varintFlist = false, want true (v negotiated)")
+					}
+					if sess.compatFlags&protocol.CompatChksumSeedFix == 0 {
+						t.Error("CF_CHKSUM_SEED_FIX missing, want it (C negotiated)")
+					}
+					if sess.id0Names {
+						t.Error("id0Names = true, want false (u not in client_info)")
+					}
 				}
-				if sess.varintFlist || sess.id0Names {
-					t.Errorf("varintFlist=%v id0Names=%v, want both false below proto 30",
-						sess.varintFlist, sess.id0Names)
-				}
-			} else {
-				if sess.compatFlags != wantFlags {
-					t.Errorf("compatFlags = 0x%x, want 0x%x (client_info .fxCv against server capabilities)",
-						sess.compatFlags, wantFlags)
-				}
-				if !sess.varintFlist {
-					t.Error("varintFlist = false, want true (v negotiated)")
-				}
-				if sess.compatFlags&protocol.CompatChksumSeedFix == 0 {
-					t.Error("CF_CHKSUM_SEED_FIX missing, want it (C negotiated)")
-				}
-				if sess.id0Names {
-					t.Error("id0Names = true, want false (u not in client_info)")
-				}
-			}
+				finishPinned(t, sess, done)
+			})
 		})
-	}
-	for i := 0; i < total; i++ {
-		select {
-		case serr := <-doneChs:
-			t.Logf("server connection %d returned: %v", i+1, serr)
-		case <-time.After(10 * time.Second):
-			t.Fatalf("server connection %d/%d did not exit", i+1, total)
-		}
 	}
 }
 
@@ -505,37 +495,39 @@ func TestVersionFallback_ModNsec(t *testing.T) {
 		{31, wantNsec, 1709294400},
 	} {
 		t.Run(strconv.Itoa(tc.version), func(t *testing.T) {
-			s, err := NewServer(&ServerModule{Name: "testmod", FS: m})
-			if err != nil {
-				t.Fatalf("NewServer: %v", err)
-			}
-			s.Greeting = protocol.Greeting{Version: tc.version, SubProtocol: 0, Digests: protocol.SupportedDigests()}
-			dial, _ := dialServer(t, s)
-			c := pinnedVersionClient(tc.version)
-			c.Dial = dial
-			f, err := c.Open("file.txt")
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			data, err := io.ReadAll(f)
-			if err != nil {
-				t.Fatalf("ReadAll: %v", err)
-			}
-			if string(data) != "nanosecond test" {
-				t.Errorf("content = %q, want the original", data)
-			}
-			info, err := f.Stat()
-			if err != nil {
-				t.Fatalf("Stat: %v", err)
-			}
-			got := info.ModTime()
-			if got.Unix() != tc.wantEpoch {
-				t.Errorf("ModTime().Unix() = %d, want %d", got.Unix(), tc.wantEpoch)
-			}
-			if got.Nanosecond() != tc.wantNsec {
-				t.Errorf("ModTime().Nanosecond() = %d, want %d (proto %d)", got.Nanosecond(), tc.wantNsec, tc.version)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				s, err := NewServer(&ServerModule{Name: "testmod", FS: m})
+				if err != nil {
+					t.Fatalf("NewServer: %v", err)
+				}
+				s.Greeting = protocol.Greeting{Version: tc.version, SubProtocol: 0, Digests: protocol.SupportedDigests()}
+				dial, _ := dialServer(t, s)
+				c := pinnedVersionClient(tc.version)
+				c.Dial = dial
+				f, err := c.Open("file.txt")
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				data, err := io.ReadAll(f)
+				if err != nil {
+					t.Fatalf("ReadAll: %v", err)
+				}
+				if string(data) != "nanosecond test" {
+					t.Errorf("content = %q, want the original", data)
+				}
+				info, err := f.Stat()
+				if err != nil {
+					t.Fatalf("Stat: %v", err)
+				}
+				got := info.ModTime()
+				if got.Unix() != tc.wantEpoch {
+					t.Errorf("ModTime().Unix() = %d, want %d", got.Unix(), tc.wantEpoch)
+				}
+				if got.Nanosecond() != tc.wantNsec {
+					t.Errorf("ModTime().Nanosecond() = %d, want %d (proto %d)", got.Nanosecond(), tc.wantNsec, tc.version)
+				}
 
+			})
 		})
 	}
 }

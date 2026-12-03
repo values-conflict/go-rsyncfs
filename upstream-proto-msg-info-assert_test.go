@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
 	"github.com/values-conflict/go-rsyncfs/protocol/mux"
@@ -39,11 +40,7 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 
 	// BufPipe rather than net.Pipe: the algorithm negotiation has both sides send their vstring before reading the peer's, so a zero-capacity pipe deadlocks on the handshake
 	serverConn, clientConn := BufPipe()
-	done := make(chan error, 1)
-	go func() {
-		defer serverConn.Close()
-		done <- s.HandleConnection(serverConn)
-	}()
+	done := serve(t, s, serverConn, clientConn)
 	defer clientConn.Close()
 	mustWrite := func(b []byte) {
 		t.Helper()
@@ -203,51 +200,38 @@ func runMsgInfoTransfer(t *testing.T) (*Server, error, []byte) {
 	}
 	writeMux([]byte{0x00}) // final goodbye NDX_DONE (proto 30: single)
 
-	select {
-	case err := <-done:
-		return s, err, data
-	case <-upstreamTestTimeout(t):
-		t.Fatal("server goroutine did not exit")
-		return s, nil, data
-	}
+	return s, serverResult(t, done), data
 }
 
 func TestUpstream_ProtoMsgInfoAssert(t *testing.T) {
-	s, err, data := runMsgInfoTransfer(t)
-	if err != nil {
-		t.Fatalf("connection aborted by the peer MSG_INFO frame (the ported read_a_msg rule is not in effect): %v", err)
-	}
-	if string(data) != "hello world" {
-		t.Fatalf("pulled data = %q, want the file intact (the frame must not corrupt the data stream)", data)
-	}
-
-	// the server is still usable: a clean #list on the same instance
-	serverConn, clientConn := BufPipe()
-	done := make(chan error, 1)
-	go func() {
-		defer serverConn.Close()
-		done <- s.HandleConnection(serverConn)
-	}()
-	defer clientConn.Close()
-	clientConn.Write([]byte("@RSYNCD: 30.0 md5 md4\n"))
-	if g, _ := readLine(clientConn); !strings.HasPrefix(g, "@RSYNCD: ") {
-		t.Fatalf("server greeting = %q", g)
-	}
-	clientConn.Write([]byte("#list\n"))
-	// the module list is a line per module plus the exit marker; the connection only unwinds once the client side is closed
-	if l, err := readLine(clientConn); err != nil || !strings.HasPrefix(l, "mod") {
-		t.Fatalf("module list = %q (err %v), want a line starting with \"mod\"", l, err)
-	}
-	if l, err := readLine(clientConn); err != nil || l != "@RSYNCD: EXIT" {
-		t.Fatalf("module list terminator = %q (err %v), want @RSYNCD: EXIT", l, err)
-	}
-	clientConn.Close()
-	select {
-	case err := <-done:
+	synctest.Test(t, func(t *testing.T) {
+		s, err, data := runMsgInfoTransfer(t)
 		if err != nil {
+			t.Fatalf("connection aborted by the peer MSG_INFO frame (the ported read_a_msg rule is not in effect): %v", err)
+		}
+		if string(data) != "hello world" {
+			t.Fatalf("pulled data = %q, want the file intact (the frame must not corrupt the data stream)", data)
+		}
+
+		// the server is still usable: a clean #list on the same instance
+		serverConn, clientConn := BufPipe()
+		done := serve(t, s, serverConn, clientConn)
+		defer clientConn.Close()
+		clientConn.Write([]byte("@RSYNCD: 30.0 md5 md4\n"))
+		if g, _ := readLine(clientConn); !strings.HasPrefix(g, "@RSYNCD: ") {
+			t.Fatalf("server greeting = %q", g)
+		}
+		clientConn.Write([]byte("#list\n"))
+		// the module list is a line per module plus the exit marker; the connection only unwinds once the client side is closed
+		if l, err := readLine(clientConn); err != nil || !strings.HasPrefix(l, "mod") {
+			t.Fatalf("module list = %q (err %v), want a line starting with \"mod\"", l, err)
+		}
+		if l, err := readLine(clientConn); err != nil || l != "@RSYNCD: EXIT" {
+			t.Fatalf("module list terminator = %q (err %v), want @RSYNCD: EXIT", l, err)
+		}
+		clientConn.Close()
+		if err := serverResult(t, done); err != nil {
 			t.Fatalf("Server not reusable after the injected message: %v", err)
 		}
-	case <-upstreamTestTimeout(t):
-		t.Fatal("server goroutine did not exit")
-	}
+	})
 }

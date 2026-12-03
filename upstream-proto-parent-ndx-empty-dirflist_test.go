@@ -14,6 +14,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 // runDotFileDaemon is the hand-written malicious daemon for this port: it completes the proto-27 handshake (greeting, module, OK, args, raw seed, filter list) and then streams one MSG_DATA-framed file list in which the transfer root "." is a REGULAR file, followed by an ordinary file "a" -- the exact entry pair from the upstream test (the "a" keeps the list from being diverted to the single-file special case).
@@ -94,23 +95,25 @@ func runDotFileDaemon(t *testing.T, conn net.Conn) {
 }
 
 func TestUpstream_ProtoParentNdxEmptyDirflist(t *testing.T) {
-	daemonConn, clientConn := net.Pipe()
-	done := make(chan struct{}, 1)
-	go func() {
-		defer close(done)
-		defer daemonConn.Close()
-		runDotFileDaemon(t, daemonConn)
-	}()
-	defer clientConn.Close()
+	synctest.Test(t, func(t *testing.T) {
+		daemonConn, clientConn := net.Pipe()
+		done := make(chan struct{}, 1)
+		go func() {
+			defer close(done)
+			defer daemonConn.Close()
+			runDotFileDaemon(t, daemonConn)
+		}()
+		defer clientConn.Close()
 
-	c := &Client{Module: "mod", Dial: dialOnce(clientConn)}
+		c := &Client{Module: "mod", Dial: dialOnce(clientConn)}
 
-	_, err := c.Open(".")
-	if err == nil {
-		t.Fatal("Open succeeded on a module whose transfer root is a regular file")
-	}
-	if !strings.Contains(err.Error(), "rejecting non-directory transfer-root entry") {
-		t.Fatalf("Open error = %q, want the transfer-root refusal", err)
-	}
-	<-done
+		_, err := c.Open(".")
+		if err == nil {
+			t.Fatal("Open succeeded on a module whose transfer root is a regular file")
+		}
+		if !strings.Contains(err.Error(), "rejecting non-directory transfer-root entry") {
+			t.Fatalf("Open error = %q, want the transfer-root refusal", err)
+		}
+		<-done
+	})
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
@@ -36,11 +37,7 @@ func runZeroBlocklenTransfer(t *testing.T) (*Server, error) {
 	}
 
 	serverConn, clientConn := net.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		defer serverConn.Close()
-		done <- s.HandleConnection(serverConn)
-	}()
+	done := serve(t, s, serverConn, clientConn)
 	defer clientConn.Close()
 
 	// handshake: proto 27, no auth, newline-terminated args, no compat flags or algorithm negotiation, raw seed
@@ -96,53 +93,40 @@ func runZeroBlocklenTransfer(t *testing.T) (*Server, error) {
 	mustWrite(int32(1))                                                                 // ndx of "f"; proto < 29 defaults iflags to a transfer
 	mustWrite(append(append(append(int32(1), int32(0)...), int32(16)...), int32(0)...)) // count=1, blength=0, s2length=16, remainder=0
 
-	select {
-	case err := <-done:
-		return s, err
-	case <-upstreamTestTimeout(t):
-		t.Fatal("server goroutine did not exit")
-		return s, nil
-	}
+	return s, serverResult(t, done)
 }
 
 func TestUpstream_ChecksumZeroBlocklen(t *testing.T) {
-	s, err := runZeroBlocklenTransfer(t)
-	if err == nil {
-		t.Fatal("server accepted a count>0 / blength=0 checksum header and completed the connection")
-	}
-	if !strings.Contains(err.Error(), "invalid zero block length") {
-		t.Fatalf("server rejected the header, but not via the zero-block guard: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s, err := runZeroBlocklenTransfer(t)
+		if err == nil {
+			t.Fatal("server accepted a count>0 / blength=0 checksum header and completed the connection")
+		}
+		if !strings.Contains(err.Error(), "invalid zero block length") {
+			t.Fatalf("server rejected the header, but not via the zero-block guard: %v", err)
+		}
 
-	// the Server is stateless across connections: the same instance must still serve a clean #list afterwards
-	serverConn, clientConn := net.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		defer serverConn.Close()
-		done <- s.HandleConnection(serverConn)
-	}()
-	defer clientConn.Close()
-	if g, _ := readLine(clientConn); !strings.HasPrefix(g, "@RSYNCD: ") {
-		t.Fatalf("server greeting = %q", g)
-	}
-	clientConn.Write([]byte("@RSYNCD: 27\n"))
-	clientConn.Write([]byte("#list\n"))
-	// the module list is a line per module plus the exit marker; the connection only unwinds once the client side is closed
-	if l, err := readLine(clientConn); err != nil || !strings.HasPrefix(l, "mod") {
-		t.Fatalf("module list = %q (err %v), want a line starting with \"mod\"", l, err)
-	}
-	if l, err := readLine(clientConn); err != nil || l != "@RSYNCD: EXIT" {
-		t.Fatalf("module list terminator = %q (err %v), want @RSYNCD: EXIT", l, err)
-	}
-	clientConn.Close()
-	select {
-	case err := <-done:
-		if err != nil {
+		// the Server is stateless across connections: the same instance must still serve a clean #list afterwards
+		serverConn, clientConn := net.Pipe()
+		done := serve(t, s, serverConn, clientConn)
+		defer clientConn.Close()
+		if g, _ := readLine(clientConn); !strings.HasPrefix(g, "@RSYNCD: ") {
+			t.Fatalf("server greeting = %q", g)
+		}
+		clientConn.Write([]byte("@RSYNCD: 27\n"))
+		clientConn.Write([]byte("#list\n"))
+		// the module list is a line per module plus the exit marker; the connection only unwinds once the client side is closed
+		if l, err := readLine(clientConn); err != nil || !strings.HasPrefix(l, "mod") {
+			t.Fatalf("module list = %q (err %v), want a line starting with \"mod\"", l, err)
+		}
+		if l, err := readLine(clientConn); err != nil || l != "@RSYNCD: EXIT" {
+			t.Fatalf("module list terminator = %q (err %v), want @RSYNCD: EXIT", l, err)
+		}
+		clientConn.Close()
+		if err := serverResult(t, done); err != nil {
 			t.Fatalf("Server not reusable after the malicious connection: %v", err)
 		}
-	case <-upstreamTestTimeout(t):
-		t.Fatal("server goroutine did not exit")
-	}
+	})
 }
 
 // TestUpstream_ChecksumZeroBlocklen_SumHeadGuards pins the full guard set the ported read_sum_head now carries, straight at the byte level.

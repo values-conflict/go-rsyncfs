@@ -14,44 +14,47 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestUpstream_SearchOnlyHeldDirfd(t *testing.T) {
-	src := t.TempDir()
-	writeFiles(t, src, map[string][]byte{
-		"xonly/exact":           []byte("known file beneath search-only parent\n"),
-		"xonly/readable/nested": []byte("enumerated below search-only ancestor\n"),
-	}, time.Unix(1e9, 0))
-	xonly := filepath.Join(src, "xonly")
-	if err := os.Chmod(xonly, 0o111); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(xonly, 0o755) })
-	if _, err := os.ReadDir(xonly); err == nil {
-		t.Skip("this user or filesystem does not enforce a search-only directory")
-	}
-
-	s, err := NewServer(&ServerModule{Name: "mod", FS: os.DirFS(src)})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	dial, _ := dialServer(t, s)
-	c := &Client{Module: "mod", Dial: dial}
-
-	for name, want := range map[string]string{
-		"xonly/exact":           "known file beneath search-only parent\n",
-		"xonly/readable/nested": "enumerated below search-only ancestor\n",
-	} {
-		if got, err := fs.ReadFile(c, name); err != nil || string(got) != want {
-			t.Errorf("ReadFile(%q) = %q, %v; want %q", name, got, err, want)
+	synctest.Test(t, func(t *testing.T) {
+		src := t.TempDir()
+		writeFiles(t, src, map[string][]byte{
+			"xonly/exact":           []byte("known file beneath search-only parent\n"),
+			"xonly/readable/nested": []byte("enumerated below search-only ancestor\n"),
+		}, time.Unix(1e9, 0))
+		xonly := filepath.Join(src, "xonly")
+		if err := os.Chmod(xonly, 0o111); err != nil {
+			t.Fatalf("chmod: %v", err)
 		}
-	}
-	entries, err := c.ReadDir("xonly/readable")
-	if got := entryNames(entries); err != nil || !slices.Equal(got, []string{"nested"}) {
-		t.Errorf("ReadDir(xonly/readable) = %q, %v", got, err)
-	}
-	if entries, err := c.ReadDir("xonly"); err == nil {
-		t.Errorf("ReadDir(xonly) listed %q from a directory which cannot be read", entryNames(entries))
-	}
+		t.Cleanup(func() { _ = os.Chmod(xonly, 0o755) })
+		if _, err := os.ReadDir(xonly); err == nil {
+			t.Skip("this user or filesystem does not enforce a search-only directory")
+		}
+
+		s, err := NewServer(&ServerModule{Name: "mod", FS: os.DirFS(src)})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		dial, _ := dialServer(t, s)
+		c := &Client{Module: "mod", Dial: dial}
+
+		for name, want := range map[string]string{
+			"xonly/exact":           "known file beneath search-only parent\n",
+			"xonly/readable/nested": "enumerated below search-only ancestor\n",
+		} {
+			if got, err := fs.ReadFile(c, name); err != nil || string(got) != want {
+				t.Errorf("ReadFile(%q) = %q, %v; want %q", name, got, err, want)
+			}
+		}
+		entries, err := c.ReadDir("xonly/readable")
+		if got := entryNames(entries); err != nil || !slices.Equal(got, []string{"nested"}) {
+			t.Errorf("ReadDir(xonly/readable) = %q, %v", got, err)
+		}
+		if entries, err := c.ReadDir("xonly"); err == nil {
+			t.Errorf("ReadDir(xonly) listed %q from a directory which cannot be read", entryNames(entries))
+		}
+	})
 }

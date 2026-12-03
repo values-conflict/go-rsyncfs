@@ -54,12 +54,7 @@ func runDupChainTransfer(t *testing.T, src, blocks []byte, options ...string) ([
 	}
 
 	serverConn, clientConn := net.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		defer serverConn.Close()
-		done <- s.HandleConnection(serverConn)
-	}()
-	defer clientConn.Close()
+	done := serve(t, s, serverConn, clientConn)
 
 	// a stalled matcher means a stalled stream: the read deadline is the watchdog (an unbounded chain walk over a megabyte file hangs)
 	deadline := time.Now().Add(10 * time.Second)
@@ -161,7 +156,10 @@ func runDupChainTransfer(t *testing.T, src, blocks []byte, options ...string) ([
 	mustWrite(bint32(-1))
 	clientConn.Close()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && !hungUp(err) {
+			t.Errorf("server: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("server goroutine did not exit after the client closed")
 	}
