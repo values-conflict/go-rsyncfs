@@ -1516,6 +1516,8 @@ The seed order of this streaming checksum is **opposite** to the block checksums
 
 Because both sides run the same code at the negotiated protocol, the order only matters when an implementation mixes versions -- a daemon serving a 2.6.x client at proto 27 must emit `MD4(seed + data)`.
 
+**Read errors:** by the time a file turns out to be unreadable, or shorter than its `fstat()` size, the echoed selector and some of its data are already on their way, so `MSG_NO_SEND` is no longer an option.  The sender substitutes zeros for what it cannot read (`.upstream/fileio.c:408`, `memset(map->p + read_offset, 0, read_size);`) and finishes the delta, then sends a checksum chosen not to match: all zeros, or ending in `01` if the data itself sums to all zeros (`.upstream/match.c:493-498`, `if (buf && buf->status != 0) { ... sender_file_sum[i-1]++;`).  After that it sets `IOERR_GENERAL` and reports "read errors mapping" in a `MSG_ERROR_XFER` (`.upstream/sender.c:800`, `io_error |= IOERR_GENERAL;`, and `.upstream/sender.c:801`, `rsyserr(FERROR_XFER, j,`).  To the receiver this is a failed verification like any other, though a 2.6.0 receiver moves a file into place before looking at the result, and so keeps the bad copy while complaining about it.
+
 The seed itself is exchanged on **every** protocol version: `setup_protocol()` writes it unconditionally (`if (am_server) write_int(f_out, checksum_seed)` / else `checksum_seed = read_int(f_in)`, `.upstream/compat.c` in every inspected version from v2.6.0 to current).
 
 ## 13. Selector protocol (phase 13)

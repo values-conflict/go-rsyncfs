@@ -39,6 +39,8 @@ type ServerModule struct {
 	// it, including through its symbolic links, but an implementation such as
 	// [os.DirFS] does not defend against a link being swapped in while a
 	// request is running; prefer the filesystem of an [os.Root].
+	//
+	// A file is sent as it is read, as far as the size its Stat reported when it was opened.
 	FS fs.FS
 
 	// ReadOnly records that pushes are to be refused as such.  Writing is not

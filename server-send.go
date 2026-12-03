@@ -308,14 +308,25 @@ func (st *transferState) sendFile(entry fileEntry, sel *protocol.Selector) error
 	}
 
 	// below proto 29 the generator sends a (null) sum struct for every item, directories included; there is no data to transfer for a non-regular entry, so serve an empty body; from proto 30 on a transfer request for a non-regular file is a protocol error (upstream send_files)
-	var data []byte
+	var (
+		content io.Reader
+		size    int64
+	)
 	if entry.mode.IsRegular() {
-		if data, err = fs.ReadFile(st.mod.FS, entry.source); err != nil {
+		f, info, err := openRegular(st.mod.FS, entry.source)
+		if err != nil {
 			return st.notSent(sel.Ndx, entry, err)
 		}
+		defer f.Close() // only ever read, so there is nothing to lose
+		content, size = f, info.Size()
 	} else if st.ver >= 30 {
 		return fmt.Errorf("transfer request for non-regular file %q", entry.name)
 	}
+	sum, err := protocol.NewFileHash(st.checksum, st.ver, st.seed)
+	if err != nil {
+		return err
+	}
+	src := newFileWindow(content, size, sh.BLength, sum)
 
 	// echo the selector (upstream write_ndx_and_attrs), then the sum head back to the receiver (upstream write_sum_head)
 	if err := st.echoSelector(sel); err != nil {
@@ -325,11 +336,40 @@ func (st *transferState) sendFile(entry fileEntry, sel *protocol.Selector) error
 		return fmt.Errorf("write sum head: %w", err)
 	}
 
-	if err := st.matchSums(data, sh, sums); err != nil {
+	if err := st.matchSums(src, sh, sums); err != nil {
 		return err
 	}
 	st.sent[sel.Ndx] = true
+	// it is too late to take the file back, so the checksum already sent cannot match, and this says why (upstream send_files)
+	if src.err != nil {
+		st.ioError |= protocol.IOERRGeneral
+		var pathErr *fs.PathError
+		cause := src.err
+		if errors.As(cause, &pathErr) {
+			cause = pathErr.Err
+		}
+		if err := st.complain("read errors mapping %q (in %s): %v", entry.source, st.mod.Name, cause); err != nil {
+			return err
+		}
+	}
 	return st.flush()
+}
+
+// openRegular opens a file to be sent, which must still be a regular file.
+func openRegular(fsys fs.FS, name string) (fs.File, fs.FileInfo, error) {
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("no longer a regular file")
+	}
+	if err != nil {
+		_ = f.Close() // the earlier failure is the one worth reporting
+		return nil, nil, err
+	}
+	return f, info, nil
 }
 
 // notSent tells the client that a file it asked for cannot be sent, and carries on (upstream send_files).

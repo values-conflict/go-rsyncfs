@@ -29,6 +29,7 @@ const (
 	// serveDirEnv switches the test binary into one-connection daemon mode, serving the named directory
 	serveDirEnv      = "RSYNCFS_TEST_SERVE_DIR"
 	servePasswordEnv = "RSYNCFS_TEST_SERVE_PASSWORD"
+	serveFailEnv     = "RSYNCFS_TEST_SERVE_FAIL" // a file which the server fails to read to the end
 	// bridgeDaemonEnv and bridgeConfigEnv switch the test binary into a bridge to a real daemon
 	bridgeDaemonEnv = "RSYNCFS_TEST_BRIDGE_DAEMON"
 	bridgeConfigEnv = "RSYNCFS_TEST_BRIDGE_CONFIG"
@@ -78,6 +79,9 @@ func standIn(errorPrefix string, run func(io.ReadWriter) error) {
 // serveOne serves dir as [testModule] for the single connection conn, requiring password authentication when password is non-empty.
 func serveOne(conn io.ReadWriter, dir, password string) error {
 	mod := &ServerModule{Name: testModule, FS: os.DirFS(dir)}
+	if name := os.Getenv(serveFailEnv); name != "" {
+		mod.FS = failingFS{FS: mod.FS, name: name}
+	}
 	if password != "" {
 		mod.AuthCallback = testAuthCallback(password)
 	}

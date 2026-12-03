@@ -63,18 +63,18 @@ func (st *transferState) receiveSums(resend bool) (protocol.SumHead, []blockSum,
 	return sh, sums, nil
 }
 
-// matchSums streams the delta for data (upstream match_sums with do_compression == CPRES_NONE): when the client supplied block checksums, hash_search emits match tokens and literal fills; otherwise the whole file goes out as 32KB literal chunks.  The stream ends with the int32(0) token and the whole-file checksum.
-func (st *transferState) matchSums(data []byte, sh protocol.SumHead, sums []blockSum) error {
+// matchSums streams the delta for src (upstream match_sums with do_compression == CPRES_NONE): when the client supplied block checksums, hash_search emits match tokens and literal fills; otherwise the whole file goes out as 32KB literal chunks.  The stream ends with the int32(0) token and the whole-file checksum.
+func (st *transferState) matchSums(src *fileWindow, sh protocol.SumHead, sums []blockSum) error {
 	dw := protocol.NewDeltaWriter(st.out)
 
-	if len(data) > 0 && len(sums) > 0 {
-		if err := st.hashSearch(dw, data, sh.BLength, sums); err != nil {
+	if src.size > 0 && len(sums) > 0 {
+		if err := st.hashSearch(dw, src, sh.BLength, sums); err != nil {
 			return err
 		}
 	} else {
-		// whole-file literal, 32KB chunks (upstream match_sums else branch: matched(...,-2) per chunk, then matched(len, -1))
-		if err := dw.WriteLiteral(data); err != nil {
-			return fmt.Errorf("send literal data: %w", err)
+		// whole-file literal (upstream match_sums else branch: matched(...,-2) per chunk, then matched(len, -1))
+		if err := sendLiteralFill(dw, src, 0, src.size); err != nil {
+			return err
 		}
 	}
 	if err := dw.WriteEnd(); err != nil {
@@ -82,7 +82,7 @@ func (st *transferState) matchSums(data []byte, sh protocol.SumHead, sums []bloc
 	}
 
 	// whole-file checksum (upstream sum_end + write_buf file_sum)
-	_, err := st.out.Write(protocol.FileChecksum(data, st.checksum, st.ver, st.seed))
+	_, err := st.out.Write(src.checksum())
 	return err
 }
 
@@ -96,9 +96,9 @@ type rolling struct {
 }
 
 // newRolling computes the checksum of the window of at most length bytes starting at offset.
-func newRolling(data []byte, offset, length int) rolling {
-	n := max(0, min(length, len(data)-offset))
-	sum := protocol.Checksum1(data[offset : offset+n])
+func newRolling(src *fileWindow, offset int64, length int) rolling {
+	n := int(max(0, min(int64(length), src.size-offset)))
+	sum := protocol.Checksum1(src.bytes(offset, n))
 	return rolling{s1: sum & 0xffff, s2: sum >> 16, n: n}
 }
 
@@ -106,12 +106,19 @@ func newRolling(data []byte, offset, length int) rolling {
 func (r rolling) value() uint32 { return r.s1&0xffff | r.s2<<16 }
 
 // roll advances the window which starts at offset by one byte, shrinking it once it reaches the end of the data.
-func (r *rolling) roll(data []byte, offset int) {
-	out := uint32(int8(data[offset]))
+func (r *rolling) roll(src *fileWindow, offset int64) {
+	// the byte leaving the window, and the one entering it if there is one
+	more := offset+int64(r.n) < src.size
+	span := 1
+	if more {
+		span = r.n + 1
+	}
+	view := src.bytes(offset, span)
+	out := uint32(int8(view[0]))
 	r.s1 -= out
 	r.s2 -= uint32(r.n) * out
-	if offset+r.n < len(data) {
-		r.s1 += uint32(int8(data[offset+r.n]))
+	if more {
+		r.s1 += uint32(int8(view[r.n]))
 		r.s2 += r.s1
 	} else {
 		r.n--
@@ -121,7 +128,7 @@ func (r *rolling) roll(data []byte, offset int) {
 // blockSearch is the state of upstream's hash_search which outlives one offset: the basis blocks arranged by weak checksum, and the preferences carried from match to match.
 type blockSearch struct {
 	st    *transferState
-	data  []byte
+	src   *fileWindow
 	blen  int
 	sums  []blockSum
 	table []int32 // by hash of the weak checksum: the head of a chain of block indices, or -1
@@ -131,21 +138,23 @@ type blockSearch struct {
 	wanted int
 
 	// for a client rebuilding in place (upstream updating_basis_file): the basis block boundary at or after the offset, and which blocks are pinned where they are by having been matched at their own offset (SUMFLG_SAME_OFFSET)
-	alignedOffset, alignedBlock int
-	pinned                      []bool
+	alignedOffset int64
+	alignedBlock  int
+	pinned        []bool
 }
 
 // window is a stretch of the source being looked up: where it starts, how long it is, and its checksums (the strong one computed only once needed).
 type window struct {
-	offset, length int
-	weak           uint32
-	strong         []byte
+	offset int64
+	length int
+	weak   uint32
+	strong []byte
 }
 
 // strongSum returns the strong checksum of the window, which depends on nothing but the window, so is computed once however many candidates are compared with it (upstream done_csum2).
 func (b *blockSearch) strongSum(w *window, length int) []byte {
 	if w.strong == nil {
-		w.strong = protocol.Checksum2(b.data[w.offset:w.offset+w.length], b.st.checksum, b.st.ver, length, b.st.seed, b.st.seedFix)
+		w.strong = protocol.Checksum2(b.src.bytes(w.offset, w.length), b.st.checksum, b.st.ver, length, b.st.seed, b.st.seedFix)
 	}
 	return w.strong
 }
@@ -157,8 +166,8 @@ func (b *blockSearch) matches(w *window, i int) bool {
 }
 
 // usable reports whether block i can still be copied by a client which has reconstructed up to offset.
-func (b *blockSearch) usable(i, offset int) bool {
-	return !b.st.req.inplace || i*b.blen >= offset || b.pinned[i]
+func (b *blockSearch) usable(i int, offset int64) bool {
+	return !b.st.req.inplace || int64(i)*int64(b.blen) >= offset || b.pinned[i]
 }
 
 // unlink removes block i, which block prev points at (-1: the head of the entry's chain), returning the block after it.
@@ -216,16 +225,16 @@ func (b *blockSearch) prefer(w window, found int) (window, int) {
 	// in place, the best possible match is the block already at this spot
 	if b.st.req.inplace {
 		for b.alignedOffset < w.offset && b.alignedBlock < len(b.sums) {
-			b.alignedOffset += b.blen
+			b.alignedOffset += int64(b.blen)
 			b.alignedBlock++
 		}
 		// a window of zeros may also be realigned to a zero block a little further on
-		atBoundary := w.offset == b.alignedOffset || w.weak == 0 && w.length == b.blen && b.alignedOffset+w.length <= len(b.data)
+		atBoundary := w.offset == b.alignedOffset || w.weak == 0 && w.length == b.blen && b.alignedOffset+int64(w.length) <= b.src.size
 		if atBoundary && b.alignedBlock < len(b.sums) && (found == b.alignedBlock || b.matches(&w, b.alignedBlock)) {
 			found = b.alignedBlock
 			ok := true
 			if w.offset != b.alignedOffset {
-				aligned := window{offset: b.alignedOffset, length: w.length, weak: protocol.Checksum1(b.data[b.alignedOffset : b.alignedOffset+w.length])}
+				aligned := window{offset: b.alignedOffset, length: w.length, weak: protocol.Checksum1(b.src.bytes(b.alignedOffset, w.length))}
 				if ok = b.matches(&aligned, found); ok {
 					w = aligned
 				}
@@ -244,10 +253,10 @@ func (b *blockSearch) prefer(w window, found int) (window, int) {
 	return w, found
 }
 
-// hashSearch walks data with the rolling checksum, looking each block up in the client's checksum table, and emits match tokens or literal data (upstream hash_search with do_compression == CPRES_NONE, including the 3.5.2 collision-flood bounds: the per-offset chain cap, the skip-forward on consecutive weak collisions, and the duplicate-sum2 unlinking that keeps buried matches reachable).
-func (st *transferState) hashSearch(dw *protocol.DeltaWriter, data []byte, blen int32, sums []blockSum) error {
+// hashSearch walks src with the rolling checksum, looking each block up in the client's checksum table, and emits match tokens or literal data (upstream hash_search with do_compression == CPRES_NONE, including the 3.5.2 collision-flood bounds: the per-offset chain cap, the skip-forward on consecutive weak collisions, and the duplicate-sum2 unlinking that keeps buried matches reachable).
+func (st *transferState) hashSearch(dw *protocol.DeltaWriter, src *fileWindow, blen int32, sums []blockSum) error {
 	const tableSize = 1 << 16
-	b := &blockSearch{st: st, data: data, blen: int(blen), sums: sums, table: make([]int32, tableSize), chain: make([]int32, len(sums))}
+	b := &blockSearch{st: st, src: src, blen: int(blen), sums: sums, table: make([]int32, tableSize), chain: make([]int32, len(sums))}
 	if st.req.inplace {
 		b.pinned = make([]bool, len(sums))
 	}
@@ -260,51 +269,53 @@ func (st *transferState) hashSearch(dw *protocol.DeltaWriter, data []byte, blen 
 		b.table[entry] = int32(i)
 	}
 
-	sum := newRolling(data, 0, b.blen)
-	offset := 0
-	end := len(data) + 1 - int(sums[len(sums)-1].len)
-	lastMatch := 0
+	sum := newRolling(src, 0, b.blen)
+	offset := int64(0)
+	end := src.size + 1 - int64(sums[len(sums)-1].len)
+	lastMatch := int64(0)
 	consecutiveFalse := 0
 
 	for {
-		w := window{offset: offset, length: min(b.blen, len(data)-offset), weak: sum.value()}
+		// nothing before the unsent data is looked at again
+		src.release(min(lastMatch, offset))
+		w := window{offset: offset, length: int(min(int64(b.blen), src.size-offset)), weak: sum.value()}
 		found, candidates := b.find(&w)
 
 		if found >= 0 {
 			consecutiveFalse = 0
 			w, found = b.prefer(w, found)
 			// literal fill up to the match, then the match token
-			if err := sendLiteralFill(dw, data, lastMatch, w.offset); err != nil {
+			if err := sendLiteralFill(dw, src, lastMatch, w.offset); err != nil {
 				return err
 			}
 			if err := dw.WriteMatch(int32(found)); err != nil {
 				return fmt.Errorf("send match token: %w", err)
 			}
 			// upstream recomputes the checksum at offset+L-1 and then rolls one byte, so the next window starts at the match end
-			lastMatch = w.offset + int(sums[found].len)
+			lastMatch = w.offset + int64(sums[found].len)
 			offset = lastMatch - 1
-			sum = newRolling(data, offset, b.blen)
-			sum.roll(data, offset)
+			sum = newRolling(src, offset, b.blen)
+			sum.roll(src, offset)
 		} else {
 			// no match; when the offset weak-collided (forcing a strong checksum) or tripped the chain cap, and that has held for four consecutive offsets, skip the rest of the window instead of rolling a byte at a time, so a collision run costs O(file size / block length) rather than O(file size) (upstream consecutive_false_offsets); the skipped data is sent literal; no match can be lost except one that starts strictly inside the skipped run
 			if w.strong != nil || candidates > maxChainLen {
 				if consecutiveFalse++; consecutiveFalse >= 4 && sum.n > 1 {
-					if skip := min(sum.n-1, end-1-offset); skip > 0 {
+					if skip := min(int64(sum.n-1), end-1-offset); skip > 0 {
 						offset += skip
-						sum = newRolling(data, offset, b.blen)
+						sum = newRolling(src, offset, b.blen)
 					}
 					consecutiveFalse = 3
 				}
 			} else {
 				consecutiveFalse = 0
 			}
-			sum.roll(data, offset)
+			sum.roll(src, offset)
 			// early literal flush (upstream "match early" optimization)
-			if offset-lastMatch >= b.blen+deltaChunkSize && end-offset > deltaChunkSize {
-				if err := sendLiteralFill(dw, data, lastMatch, offset-b.blen); err != nil {
+			if offset-lastMatch >= int64(b.blen)+deltaChunkSize && end-offset > deltaChunkSize {
+				if err := sendLiteralFill(dw, src, lastMatch, offset-int64(b.blen)); err != nil {
 					return err
 				}
-				lastMatch = offset - b.blen
+				lastMatch = offset - int64(b.blen)
 			}
 		}
 		offset++
@@ -314,16 +325,18 @@ func (st *transferState) hashSearch(dw *protocol.DeltaWriter, data []byte, blen 
 	}
 
 	// trailing literal (upstream matched(f, s, buf, len, -1); the end token itself is written by matchSums)
-	return sendLiteralFill(dw, data, lastMatch, len(data))
+	return sendLiteralFill(dw, src, lastMatch, src.size)
 }
 
-// sendLiteralFill writes data[a:b] as literal tokens without a trailing token, matching upstream simple_send_token's data-only (-2) path.
-func sendLiteralFill(dw *protocol.DeltaWriter, data []byte, a, b int) error {
-	if b <= a {
-		return nil
-	}
-	if err := dw.WriteLiteral(data[a:b]); err != nil {
-		return fmt.Errorf("send literal data: %w", err)
+// sendLiteralFill writes the bytes of src from a to b as literal tokens without a trailing token, matching upstream simple_send_token's data-only (-2) path.  Nothing before b is wanted afterwards.
+func sendLiteralFill(dw *protocol.DeltaWriter, src *fileWindow, a, b int64) error {
+	for a < b {
+		n := int(min(b-a, deltaChunkSize))
+		if err := dw.WriteLiteral(src.bytes(a, n)); err != nil {
+			return fmt.Errorf("send literal data: %w", err)
+		}
+		a += int64(n)
+		src.release(a)
 	}
 	return nil
 }

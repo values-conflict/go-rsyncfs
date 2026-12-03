@@ -53,7 +53,7 @@ func TestIntegration_ClientDaemonMessages(t *testing.T) {
 
 			t.Run("unreadable directory", func(t *testing.T) {
 				c := session(t)
-				// only the listing which meets the trouble is affected, except below protocol 29, whose daemons walk the whole tree to list one level of it
+				// only the listing which meets the trouble is affected, except below protocol 29, whose daemons read each immediate subdirectory to list a directory
 				version := peer.protocol
 				if version == 0 {
 					version, _ = daemonProtoVersionFor(t, peer.bin)

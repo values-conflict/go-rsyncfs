@@ -21,6 +21,7 @@ rsyncfs/                   -- root package: Client, Server, FS integration
   server-handshake.go      -- HandleConnection(), handshake logic
   server-send.go           -- Daemon sender: file list, selector loop
   server-match.go          -- block checksums and delta generation
+  server-window.go         -- the file being sent, buffered only around the matcher
   server-stats.go          -- statistics exchange
   server-stat_*.go         -- ownership and device numbers of the files served
   server-recv.go           -- Daemon receiver: accept pushed files (future)
@@ -707,6 +708,8 @@ type ServerModule struct {
     // it, including through its symbolic links, but an implementation such as
     // os.DirFS does not defend against a link being swapped in while a
     // request is running; prefer the filesystem of an os.Root.
+    //
+    // A file is sent as it is read, as far as the size its Stat reported when it was opened.
     FS fs.FS
 
     // ReadOnly records that pushes are to be refused as such.  Writing is not
@@ -737,6 +740,8 @@ func (s *Server) HandleConnection(rw io.ReadWriter) error
 - refused: pushes, compression (`-z`), `-c`, `--checksum-choice`, filter rules (other than the `- /*/*` with which old clients list a single level), `-R`, `-L`, `-x`, `-A`, `-X`, atimes and crtimes, `--append`, `--files-from`, and anything else not listed above
 
 Only regular files, directories, and symbolic links are served; other files are skipped with a message.  A file or directory which cannot be read is reported to the client, which sees the same I/O error bits an upstream daemon would send, and the transfer carries on.
+
+Files are read as they are sent, so the memory a transfer takes grows with the client's block size rather than the file size.  A file which turns out to be unreadable, or shorter than it was, after its data has started is padded with zeros and sent with a checksum which cannot match, along with the reason.
 
 **Design notes for Server:**
 
