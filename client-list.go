@@ -18,17 +18,13 @@ var ErrIncompleteList = errors.New("incomplete file list: the daemon reported I/
 
 // list asks the daemon for q, in a connection of its own, and returns the entries having checked that they are what was asked for.  incomplete is non-nil when some entries may be missing.
 func (c *Client) list(q query) (entries []*protocol.FlistEntry, incomplete, err error) {
-	s, err := c.connect(q)
+	s, entries, incomplete, err := c.ask(q)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer s.close()
-	entries, incomplete, err = s.readList(q)
-	if err != nil {
-		return nil, nil, err
-	}
 	// an empty list ends the connection at once
-	if len(entries) > 0 {
+	if s.listed > 0 {
 		if err := s.finish(); err != nil {
 			return nil, nil, fmt.Errorf("finish session: %w", err)
 		}
@@ -56,6 +52,14 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 			return nil, nil, fmt.Errorf("read file list: %w", s.mr.WithXferDiags(err))
 		}
 		switch {
+		case s.byRules:
+			if !q.rulesAllow(e.Name) {
+				return nil, nil, fmt.Errorf("daemon sent unrequested name %q", e.Name)
+			}
+			if !utf8.ValidString(e.Name) {
+				unrepresentable = append(unrepresentable, e.Name)
+				continue
+			}
 		case !q.contents:
 			if e.Name != path.Base(q.path) {
 				return nil, nil, fmt.Errorf("daemon sent unrequested name %q", e.Name)
@@ -70,6 +74,7 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 		}
 		entries = append(entries, e)
 	}
+	s.listed = len(entries) + len(unrepresentable)
 
 	users, err := s.readIDList()
 	if err != nil {
@@ -106,6 +111,11 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 		incomplete = s.mr.WithXferDiags(ErrIncompleteList)
 	case len(unrepresentable) > 0:
 		incomplete = fmt.Errorf("%w: names which are not valid UTF-8: %q", ErrIncompleteList, unrepresentable)
+	}
+	if s.byRules {
+		if entries, err = s.ruledAnswer(q, entries); err != nil {
+			return nil, nil, err
+		}
 	}
 	return entries, incomplete, nil
 }
@@ -236,10 +246,10 @@ func renamed(err error, name string) error {
 // errNotSent reports a requested file which the daemon did not send.
 var errNotSent = errors.New("daemon could not send the file")
 
-// request asks for the data of the only entry in the file list, returning once the daemon has started to send it.
+// request asks for the data of the wanted entry in the file list, returning once the daemon has started to send it.
 func (s *session) request() error {
 	// ITEM_TRANSFER requests the data and ITEM_MISSING_DATA says there is no local copy; below proto 29 the flags are not sent
-	if err := protocol.WriteSelector(s.out, s.ndx, s.version, &protocol.Selector{Ndx: 0, Iflags: protocol.ItemTransfer | protocol.ItemMissingData}); err != nil {
+	if err := protocol.WriteSelector(s.out, s.ndx, s.version, &protocol.Selector{Ndx: s.fileNdx, Iflags: protocol.ItemTransfer | protocol.ItemMissingData}); err != nil {
 		return fmt.Errorf("write selector: %w", err)
 	}
 	// a null sum head: no blocks of our own, so the whole file comes back as literals
@@ -264,6 +274,9 @@ func (s *session) request() error {
 	}
 	if echo.Ndx == protocol.NdxDone {
 		return s.mr.WithXferDiags(errNotSent)
+	}
+	if echo.Ndx != s.fileNdx {
+		return fmt.Errorf("daemon answered for file %d when asked for file %d", echo.Ndx, s.fileNdx)
 	}
 	if _, err := protocol.ReadSumHead(s.in, s.version); err != nil {
 		return fmt.Errorf("read sum head: %w", err)

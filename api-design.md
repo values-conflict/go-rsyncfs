@@ -12,6 +12,7 @@ rsyncfs/                   -- root package: Client, Server, FS integration
   client-list.go           -- file lists, requests, and the end of a session
   client-file.go           -- file info, streaming file data, directories
   client-root.go           -- root mode
+  client-rules.go          -- requests which old daemons can only be asked through filter rules
   client-send.go           -- push / send-side (future writability)
   paths.go                 -- confined symbolic link resolution
   server.go                -- Server, ServerModule
@@ -841,6 +842,7 @@ func BufPipe() (a, b io.ReadWriteCloser)
 - `Client` is a plain config struct -- no constructor, no hidden state.  Zero-value fields get defaults lazily.
 - `Dial` is the transport abstraction: the caller provides TCP dialing, SSH session creation, etc.  A caller with a single ready-made stream returns it from `Dial` once.
 - Names are escaped so that the daemon never treats them as patterns, and an entry which was not asked for is a protocol error, as is any name which `fs.ValidPath` rejects.
+- Releases of rsync before 3.0 (known by their bare greeting) can take a requested name beginning with "-" for options.  Such a name is asked for as the module root, recursively, behind filter rules keeping only it and the directories on the way, which the daemon never reads as options.  The daemon cannot then follow symbolic links among those directories, so the Client does.
 - Symbolic links: the daemon resolves links among a name's directories; the Client follows a final one itself for `Open` and `Stat`, refusing absolute targets and any which leave the module, up to 40 deep.
 - File data streams: `Read` pulls from the connection as the caller consumes it, with no buffering of whole files and no goroutines.  The protocol's checksum covers the whole file, so it can only be verified at the end: a mismatch is returned by `Read` in place of `io.EOF`, and data already read must then be discarded.  `Close` before the end just hangs up.
 - Every error from an `fs.FS` method is an `*fs.PathError`.

@@ -23,16 +23,19 @@ type query struct {
 // firstDirsVersion is the first protocol whose daemons can all be asked for a directory without recursion (-d).  Older ones are asked for recursion limited by a filter rule (see shallowRule).
 const firstDirsVersion = 29
 
-// args builds the command line which asks for q (upstream server_options for a metadata-preserving pull): -l (symlinks), -o (owner), -g (group), -D (devices and specials), -t (times), -p (perms), and either -d or -r.  -v is deliberately omitted so the daemon stays quiet on the multiplexed message channel.
-func (q query) args(module string, version int) ([]string, error) {
+// args builds the command line which asks for q (upstream server_options for a metadata-preserving pull): -l (symlinks), -o (owner), -g (group), -D (devices and specials), -t (times), -p (perms), and either -d or -r.  When byRules is set the whole module is asked for, and [query.rules] say what is wanted of it.  -v is deliberately omitted so the daemon stays quiet on the multiplexed message channel.
+func (q query) args(module string, version int, byRules bool) ([]string, error) {
 	options := "-logDtp"
-	if version >= firstDirsVersion {
+	if version >= firstDirsVersion && !byRules {
 		options += "d"
 	} else {
 		options += "r"
 	}
 	if version >= 30 {
 		options += "e" + clientInfo
+	}
+	if byRules {
+		return []string{"--server", "--sender", options, ".", module + "/"}, nil
 	}
 	// below proto 30 the arguments are newline-delimited
 	if strings.ContainsRune(q.path, 0) || version < 30 && strings.ContainsRune(q.path, '\n') {
@@ -45,7 +48,7 @@ func (q query) args(module string, version int) ([]string, error) {
 	if q.path == "." {
 		path = ""
 	}
-	// a daemon strips the module name and would then take a leading "-" for an option; it keeps a leading "./" through that (except rsync 2.6.0, which cannot be asked for such a name at all)
+	// a daemon strips the module name and would then take a leading "-" for an option; releases from 3.0 on keep a leading "./" through that (for older ones see [query.needsRules])
 	if strings.HasPrefix(path, "-") {
 		path = "./" + path
 	}
@@ -89,6 +92,15 @@ type session struct {
 	// upstream keeps the NDX delta states of the two directions separate
 	ndx, recvNdx *protocol.NdxState
 
+	// oldRelease marks a daemon whose greeting shows it to predate rsync 3.0: a bare version, with no digest list
+	oldRelease bool
+	// byRules marks a request made through filter rules (see [query.needsRules])
+	byRules bool
+	// listed is the number of entries in the file list as the daemon sent it
+	listed int
+	// fileNdx is the file list index of the entry whose data may be requested
+	fileNdx int32
+
 	// phaseSent records that the first phase marker already went out with a file request
 	phaseSent bool
 }
@@ -120,6 +132,7 @@ func (c *Client) dial(module string) (*session, error) {
 		s.close()
 		return nil, fmt.Errorf("negotiate protocol version: %w", err)
 	}
+	s.oldRelease = theirs.Version < 30 && len(theirs.Digests) == 0
 	return s, nil
 }
 
@@ -168,7 +181,8 @@ func (c *Client) handshake(s *session, q query) error {
 		}
 	}
 
-	args, err := q.args(c.Module, s.version)
+	s.byRules = q.needsRules(s.oldRelease)
+	args, err := q.args(c.Module, s.version, s.byRules)
 	if err != nil {
 		return err
 	}
@@ -216,7 +230,10 @@ func (c *Client) handshake(s *session, q query) error {
 	s.in = &flushBeforeRead{inner: s.mr, flush: flush}
 
 	var filters []string
-	if s.version < firstDirsVersion {
+	switch {
+	case s.byRules:
+		filters = q.rules()
+	case s.version < firstDirsVersion:
 		filters = []string{"- " + shallowRule}
 	}
 	for _, rule := range filters {

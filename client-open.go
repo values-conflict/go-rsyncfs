@@ -72,17 +72,16 @@ func (c *Client) openEntry(at, display string) (f fs.File, link *protocol.FlistE
 		return f, nil, err
 	}
 	q := query{path: at}
-	s, err := c.connect(q)
+	s, entries, incomplete, err := c.ask(q)
 	if err != nil {
-		return nil, nil, err
-	}
-	entries, incomplete, err := s.readList(q)
-	if err != nil {
-		s.close()
 		return nil, nil, err
 	}
 	if len(entries) != 1 {
-		s.close()
+		if len(entries) == 0 && s.listed > 0 {
+			s.end()
+		} else {
+			s.close()
+		}
 		if len(entries) > 1 {
 			return nil, nil, errors.New("daemon listed one name more than once")
 		}

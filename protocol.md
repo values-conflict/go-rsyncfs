@@ -642,6 +642,7 @@ mod/\n
 - A `"."` separates the options from the paths (see §1.1).
 - The `e` flag: everything after `e` in the combined short-options arg is the `client_info` string (feature flags like `i`, `L`, `s`, `f`, `x`, `C`, `I`, `v`, `u`).
 - Double null (`\x00\x00`) or double newline (`\n\n`) terminates.
+- **Names beginning with "-":** the daemon strips the module name from each path argument before parsing options, so a top-level name beginning with "-" has to be protected, eg as `module/./-name`.  Releases from 3.0.0 keep that `./`.  Releases through 2.6.6 clean it away ahead of option parsing, at least with `use chroot = no`, and take what is left for options; no other spelling of such a name survives either.  The filter list is never parsed as options, so such a name can be asked for there: recursion from the module root with include rules for it and each directory on the way, followed by `- *`.  Releases before 3.0.0 are recognizable by a greeting with neither subprotocol nor digest list.
 
 (The binary protocol version exchange at `.upstream/compat.c:603-610`, `if (remote_protocol == 0) { ... protocol_version = remote_protocol;` is **skipped** for daemon connections because `remote_protocol` is already set during the greeting exchange.  The guard `if (remote_protocol == 0)` at `.upstream/compat.c:603`, `if (remote_protocol == 0) {` is false for daemon connections.  This exchange only happens for SSH/rsh transport.)
 

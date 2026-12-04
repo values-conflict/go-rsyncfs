@@ -78,9 +78,6 @@ func TestIntegration_ClientTree(t *testing.T) {
 					}
 					rel, _ := filepath.Rel(src, p)
 					name := filepath.ToSlash(rel)
-					if peer.name == "rsync_2.6.0" && strings.HasPrefix(name, "-") {
-						return nil // see query.args
-					}
 					if version < 30 && strings.Contains(name, "\n") {
 						return nil // the arguments are newline-delimited
 					}
