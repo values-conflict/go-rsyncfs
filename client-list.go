@@ -284,19 +284,27 @@ func (s *session) request() error {
 	return nil
 }
 
-// finish completes the connection after the transfers: the NDX_DONE phase exchange, the stats, and the final goodbye (upstream generate_files phase loop, handle_stats, and read_final_goodbye).
+// finish completes the connection after the transfers: the NDX_DONE phase exchange, the stats, and the final goodbye (upstream generate_files phase loop, handle_stats, and read_final_goodbye).  Every NDX_DONE which the daemon will read comes before anything it answers has to be read, so they are written together and only then are the echoes and statistics read, which saves the round trips of taking them in turn.
 func (s *session) finish() error {
 	maxPhase := 1
 	if s.version >= 29 {
 		maxPhase = 2
 	}
-	// the generator writes one NDX_DONE per phase boundary plus the one that ends the daemon's selector loop; the daemon echoes each it consumes and writes one more after the loop
-	for i := 0; i <= maxPhase; i++ {
-		if i > 0 || !s.phaseSent {
-			if err := s.writePhaseNdx(); err != nil {
-				return err
-			}
+	// the generator writes one NDX_DONE per phase boundary plus the one that ends the daemon's selector loop, and then the first of the goodbye, which the daemon reads once it has written its statistics
+	writes := maxPhase + 1
+	if s.phaseSent {
+		writes--
+	}
+	if s.version >= 24 {
+		writes++
+	}
+	for range writes {
+		if err := s.writePhaseNdx(); err != nil {
+			return err
 		}
+	}
+	// the daemon echoes each of the phase ones it consumes and writes one more after the loop
+	for i := 0; i <= maxPhase; i++ {
 		if err := s.readPhaseNdx(); err != nil {
 			return err
 		}
@@ -347,14 +355,8 @@ func (s *session) readStats() error {
 	return nil
 }
 
-// finalGoodbye performs the final NDX_DONE exchange (upstream read_final_goodbye): nothing below proto 24, a single NDX_DONE up to proto 30, and a double NDX_DONE with an echo from 31 on.
+// finalGoodbye completes the final NDX_DONE exchange (upstream read_final_goodbye), whose first NDX_DONE [session.finish] has written: nothing is left below proto 31, and from there on the daemon echoes it and the second one goes out.
 func (s *session) finalGoodbye() error {
-	if s.version < 24 {
-		return nil
-	}
-	if err := s.writePhaseNdx(); err != nil {
-		return err
-	}
 	if s.version >= 31 {
 		if err := s.readPhaseNdx(); err != nil {
 			return err

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -18,13 +19,14 @@ type daemonConn struct {
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
 	once   sync.Once
+	exit   error // how the process ended, once it has been closed
 }
 
 // Close hangs up on the daemon and reaps it.
 func (c *daemonConn) Close() error {
 	c.once.Do(func() {
 		_ = c.UnixConn.Close() // the daemon may already be gone
-		_ = c.cmd.Wait()       // exit status is irrelevant; failures show up as protocol errors
+		c.exit = c.cmd.Wait()  // most tests leave the status alone, since failures show up as protocol errors
 		c.cancel()
 	})
 	return nil
@@ -33,7 +35,18 @@ func (c *daemonConn) Close() error {
 // socketDaemon returns a ConnectFunc which starts a fresh daemon process for every connection.
 func socketDaemon(t *testing.T, rsyncBin, config string) func(string) (io.ReadWriteCloser, error) {
 	t.Helper()
-	return func(string) (io.ReadWriteCloser, error) {
+	dial, _ := socketDaemonConns(t, rsyncBin, config)
+	return dial
+}
+
+// socketDaemonConns is [socketDaemon] which also returns the daemons it has started, for how they ended (see [daemonConn.exit]).
+func socketDaemonConns(t *testing.T, rsyncBin, config string) (func(string) (io.ReadWriteCloser, error), func() []*daemonConn) {
+	t.Helper()
+	var (
+		mu    sync.Mutex
+		conns []*daemonConn
+	)
+	dial := func(string) (io.ReadWriteCloser, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), processTimeout)
 		c, err := startDaemon(ctx, rsyncBin, config)
 		if err != nil {
@@ -42,7 +55,15 @@ func socketDaemon(t *testing.T, rsyncBin, config string) func(string) (io.ReadWr
 		}
 		c.cancel = cancel
 		t.Cleanup(func() { _ = c.Close() })
+		mu.Lock()
+		defer mu.Unlock()
+		conns = append(conns, c)
 		return c, nil
+	}
+	return dial, func() []*daemonConn {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(conns)
 	}
 }
 

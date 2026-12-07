@@ -38,6 +38,15 @@ A single `*Client` or `*Server` instance should be reusable across multiple oper
 
 - *Neither* implementation should use goroutines directly without stopping to consult Tianon about why they're necessary and confirming the use case
 - Any need for concurrency should be the caller's responsibility (e.g., a caller managing multiple connections can spawn its own goroutines per connection)
+- Correctness never depends on the caller providing concurrency: the single-threaded path is always complete, and anything which overlaps work (pipelining the files of a transfer, say) is an optimization the caller arranges by running the library's blocking pieces itself, with the library owning no goroutine whose end it cannot see
+
+## Filesystem Invariants
+
+A `Client` has to work as the backing store of anything which expects a filesystem, a FUSE adapter included: its operations arrive one at a time or concurrently, in any order, and the only things to open or close are files.  So:
+
+- every `io/fs` operation stands alone, needing nothing called before it and nothing after, and a `Client` is safe for concurrent use
+- there is no state to keep between operations, so a caller which wants one has to ask for it: anything with a lifecycle (a snapshot of a tree, a streaming transfer) is opt-in and added to the plain `fs.FS` behaviour, never in its place
+- each operation costs what the protocol needs for what it asks and no more, which is why the closing exchange of a connection is written in one go and a test pins how many times an operation waits for the daemon
 
 ## Authentication / Access Control
 
