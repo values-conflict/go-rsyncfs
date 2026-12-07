@@ -24,12 +24,15 @@ type FlistEntry struct {
 	RdevMinor  uint32 // for devices
 	LinkTarget string // for symlinks
 
-	// Hard link group (proto >= 30): Hlinked marks a member, and HlinkNdx is the index of the group's first entry (which on that entry is its own), as numbered by the reader's file list.
+	// Hard link group (proto >= 30), as a reader reports it: Hlinked marks a
+	// member, and HlinkNdx is the index of the group's first entry (which on
+	// that entry is its own), as numbered by the reader's file list.
 	Hlinked  bool
 	HlinkNdx int32
-	// Hard link identity: the link count and the device/inode pair
-	// (proto < 30 wire data; the writer decides presence from the
-	// protocol version and preserve_hard_links).
+	// Hard link identity: the link count and the device/inode pair.  A writer
+	// decides from these (with the protocol version and preserve_hard_links)
+	// how to say which entries are links; a reader only has them below
+	// proto 30.
 	Nlink int64
 	Dev   int64
 	Ino   int64

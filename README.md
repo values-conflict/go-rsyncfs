@@ -36,7 +36,7 @@ Testing is trivial: `rsyncfs.BufPipe()` connects a `Client` directly to a `Serve
 
 ## Status
 
-v1: read-only transfers, metadata within what `io/fs.FS` covers (sizes, mtimes, permissions, symlinks, plus ownership where known), optional authentication via callbacks.  Writability (push), hardlinks/xattrs/device files, partial-transfer caching, and on-the-wire compression are planned future work -- see `goals.md`.
+v1: read-only transfers, metadata within what `io/fs.FS` covers (sizes, mtimes, permissions, symlinks, plus ownership where known), optional authentication via callbacks.  Writability (push), reporting hard links through the `Client`, xattrs and device files, partial-transfer caching, and on-the-wire compression are planned future work -- see `goals.md`.
 
 The server honors what a client asks for (paths, wildcards, recursion, listings, dry runs, etc) and refuses by name what it cannot do, including compression (`-z`), checksum mode (`-c`), filter rules (`--exclude`), relative paths (`-R`), and pushes.  Non-regular files other than directories and symlinks are skipped.
 

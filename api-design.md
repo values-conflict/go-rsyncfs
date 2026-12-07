@@ -473,12 +473,12 @@ type FlistEntry struct {
     RdevMajor  uint32  // for devices
     RdevMinor  uint32  // for devices
     LinkTarget string  // for symlinks
-    Hlinked    bool    // proto >= 30: a member of a hard link group
-    HlinkNdx   int32   // proto >= 30: the index of the group's first entry in the list
+    Hlinked    bool    // proto >= 30, as read: a member of a hard link group
+    HlinkNdx   int32   // proto >= 30, as read: the index of the group's first entry in the list
 
-    Nlink      int64   // link count (proto < 30 hard link presence)
-    Dev        int64   // proto < 30 hard link device (transmitted as-is)
-    Ino        int64   // proto < 30 hard link inode
+    Nlink      int64   // link count: a writer takes more than one to mean hard links
+    Dev        int64   // hard link device (on the wire, as-is, below proto 30)
+    Ino        int64   // hard link inode
     // Checksum for always_checksum files
     Checksum []byte
     TopDir       bool // the transfer's root directory (XMIT_TOP_DIR)
@@ -508,7 +508,7 @@ func (r *FlistReader) SetIncRecurse(enabled bool) // number the list from 1, as 
 type FlistWriter struct{}
 
 func NewFlistWriter(w io.Writer, version int, varintFlistFlags bool) *FlistWriter
-func (w *FlistWriter) WriteEntry(e *FlistEntry) error // writes hard link groups only below proto 30
+func (w *FlistWriter) WriteEntry(e *FlistEntry) error // tells which entries are hard links from their Nlink, Dev, and Ino
 func (w *FlistWriter) SetAtimes(enabled bool)
 func (w *FlistWriter) SetPreserveUID(enabled bool)
 func (w *FlistWriter) SetPreserveGID(enabled bool)
@@ -742,7 +742,7 @@ func (s *Server) HandleConnection(rw io.ReadWriter) error
 
 - paths: files, directories (with or without a trailing slash), several sources, wildcards, escaped and protected (`-s`) arguments; a missing path is reported and the rest are served
 - listing: `-r`, `-d`, neither, and `--list-only`
-- metadata: `-l`, `-o`, `-g`, `-D`, `--specials`, `-H` (hard link relationships are not reported from proto 30 on), `--numeric-ids`
+- metadata: `-l`, `-o`, `-g`, `-D`, `--specials`, `-H` (hard links are known where a module's `fs.FS` gives device and inode numbers, as a `*syscall.Stat_t` from `FileInfo.Sys` on Unix does), `--numeric-ids`
 - transfer: `-n`, `--inplace`, `--checksum-seed`, `--ignore-missing-args`, `--ignore-errors`, and delete statistics
 - options which only affect the client's own side, output, or pacing (`--delete` and friends, `--partial`, `--timeout`, `--bwlimit`, etc)
 - refused: pushes, compression (`-z`), `-c`, `--checksum-choice`, filter rules (other than the `- /*/*` with which old clients list a single level), `-R`, `-L`, `-x`, `-A`, `-X`, atimes and crtimes, `--append`, `--files-from`, and anything else not listed above

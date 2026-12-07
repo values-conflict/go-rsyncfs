@@ -29,6 +29,8 @@ type FlistWriter struct {
 	lastRdevMajor     uint32
 	lastDev           int64 // proto 28-29 hard link dev tracking
 	lastName          string
+	used              int32                 // entries written
+	hlinkHeads        map[hlinkID]hlinkHead // proto 30+ hard link groups
 }
 
 // NewFlistWriter creates a new FlistWriter.
@@ -73,9 +75,30 @@ func (w *FlistWriter) SetAlwaysChecksum(enabled bool) { w.alwaysChecksum = enabl
 // SetChecksumDigest names the digest of the always_checksum values, which is the negotiated one of [SupportedChecksums].  It only needs saying when that is not md4 or md5, whose lengths are the same.
 func (w *FlistWriter) SetChecksumDigest(digest string) { w.checksumDigest = digest }
 
-// WriteEntry writes a file list entry, matching upstream send_file_entry() field order and delta-encoding rules.  Hard link groups are written below protocol 30 (from the link count, device, and inode); from there on every entry is written as unlinked, whatever [FlistEntry.Hlinked] says.
+// WriteEntry writes a file list entry, matching upstream send_file_entry() field order and delta-encoding rules.
+//
+// Hard links are written from the link count, device, and inode.  Below protocol 30 the device and inode go on the wire.  From there on the first entry written of a file with several links leads a group, and each later one is sent as just its name and a reference to the first, whose other fields stand for its own.  The [FlistEntry.Hlinked] and [FlistEntry.HlinkNdx] which a reader reports are not consulted.
 func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
+	grouped := w.version >= 30 && w.preserveHardlinks && e.Mode&0o170000 != 0o040000 && e.Nlink > 1
+	var (
+		id     = hlinkID{e.Dev, e.Ino}
+		head   hlinkHead
+		linked bool // an earlier entry leads the group of this one
+	)
+	if grouped {
+		if head, linked = w.hlinkHeads[id]; linked {
+			first := head.entry
+			first.Name = e.Name
+			e = &first
+		}
+	}
 	xflags := w.computeXflags(e)
+	if grouped {
+		xflags |= XmitHlinked
+		if !linked {
+			xflags |= XmitHlinkFirst
+		}
+	}
 
 	// write xflags
 	if err := writeXflags(w.w, xflags, e.Mode, w.version, w.varintFlistFlags); err != nil {
@@ -106,6 +129,9 @@ func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
 		}
 	}
 	w.lastName = e.Name
+	if linked {
+		return w.writeHlinkReference(&head)
+	}
 
 	// file size: longint below proto 30, varlong30 from there on
 	if w.version < 30 {
@@ -302,6 +328,13 @@ func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
 		}
 	}
 
+	if grouped {
+		if w.hlinkHeads == nil {
+			w.hlinkHeads = make(map[hlinkID]hlinkHead)
+		}
+		w.hlinkHeads[id] = hlinkHead{ndx: w.used, entry: *e}
+	}
+	w.used++
 	return nil
 }
 

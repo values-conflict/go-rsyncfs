@@ -14,7 +14,7 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// TestIntegration_FlistHardlinks reads the file list of a real daemon which was asked to report hard links, and compares it with the directory it serves.
+// TestIntegration_FlistHardlinks reads the file list of a real daemon which was asked to report hard links, compares it with the directory it serves, and checks that [protocol.FlistWriter] writes the same bytes the daemon did.
 func TestIntegration_FlistHardlinks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in -short mode")
@@ -29,7 +29,7 @@ func TestIntegration_FlistHardlinks(t *testing.T) {
 	if err := os.Symlink("a", filepath.Join(src, "l")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	groups := [][2]string{{"a", "c"}, {"l", "m"}}
+	groups := [][2]string{{"a", "c"}, {"l", "m"}, {"a", "n"}}
 	for _, g := range groups {
 		if err := os.Link(filepath.Join(src, g[0]), filepath.Join(src, g[1])); err != nil {
 			t.Skipf("link: %v", err)
@@ -54,9 +54,11 @@ func TestIntegration_FlistHardlinks(t *testing.T) {
 			}
 			defer s.close()
 
-			fr := protocol.NewFlistReader(s.in, s.version, s.varintFlist)
+			var wire bytes.Buffer
+			fr := protocol.NewFlistReader(io.TeeReader(s.in, &wire), s.version, s.varintFlist)
 			fr.SetAlwaysChecksum(true)
 			entries := map[string]*protocol.FlistEntry{}
+			var sent []*protocol.FlistEntry
 			for {
 				e, err := fr.ReadEntry()
 				if err == io.EOF {
@@ -66,9 +68,34 @@ func TestIntegration_FlistHardlinks(t *testing.T) {
 					t.Fatalf("read file list: %v", s.mr.WithXferDiags(err))
 				}
 				entries[e.Name] = e
+				sent = append(sent, e)
 			}
 
-			for _, name := range []string{"a", "b", "c", "d", "l", "m"} {
+			var again bytes.Buffer
+			fw := protocol.NewFlistWriter(&again, s.version, s.varintFlist)
+			fw.SetAlwaysChecksum(true)
+			for _, e := range sent {
+				// say what the daemon's filesystem told it: which entries have other links, and which are the same file
+				w := *e
+				switch {
+				case w.Hlinked:
+					w.Nlink, w.Ino = 2, int64(w.HlinkNdx)+1
+				case s.version >= 28 && w.Ino != 0:
+					w.Nlink = 2
+				}
+				if err := fw.WriteEntry(&w); err != nil {
+					t.Fatalf("write %q: %v", w.Name, err)
+				}
+			}
+			if err := fw.WriteEndMarker(fr.IOError()); err != nil {
+				t.Fatalf("write end marker: %v", err)
+			}
+			// 2.6.0 also flags "same device numbers" on entries which have none, where no reader looks at it (v2.6.0 flist.c, `flags |= SAME_RDEV;`)
+			if peer.name != "rsync_2.6.0" && !bytes.Equal(again.Bytes(), wire.Bytes()) {
+				t.Errorf("our writer gives:\n% x\nthe daemon sent:\n% x", again.Bytes(), wire.Bytes())
+			}
+
+			for _, name := range []string{"a", "b", "c", "d", "l", "m", "n"} {
 				e := entries[name]
 				if e == nil {
 					t.Fatalf("%q is missing from the list", name)

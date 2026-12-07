@@ -8,8 +8,7 @@
 - add the access control callback (a `hosts allow/deny` equivalent) which `goals.md` calls for, or change the goal
   - a caller can already filter by address before `HandleConnection`, but not per module; the library never sees the address, so how should it reach the callback?
 
-- report hard links through `Client`, and write hard link groups from `FlistWriter` and `Server` at protocol 30 and later
+- report hard links through `Client`
   - from protocol 30 the wire only groups entries within one file list, and `Client` lists a single entry or directory at a time, so links in different directories cannot be matched up
-  - `Server` can only know of links where a module's `fs.FS` exposes device and inode numbers
 
 - can a module backed by `os.Root` work below search-only directories?  Go's `rootOpenDir` opens each parent for reading rather than with `O_PATH`, so it needs a change in Go or an `fs.FS` of our own

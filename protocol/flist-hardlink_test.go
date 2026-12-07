@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -202,6 +203,106 @@ func TestFlistHardlinkAbbreviatedRoot(t *testing.T) {
 	w.WriteByte(0)
 	if _, err := readAll(protocol.NewFlistReader(w, 30, false)); err == nil || !strings.Contains(err.Error(), "transfer-root") {
 		t.Errorf("read error = %v, want the transfer-root refusal", err)
+	}
+}
+
+// TestFlistHardlinkWrite checks that from protocol 30 the files with several links are written in groups, and that a later member of a group stands for the first one's metadata, including as far as the entries which follow it are concerned.
+func TestFlistHardlinkWrite(t *testing.T) {
+	sumA, sumB := bytes.Repeat([]byte{0xaa}, 16), bytes.Repeat([]byte{0xbb}, 16)
+	first := protocol.FlistEntry{Name: "a", Mode: 0o100640, Size: 5, Mtime: 1000, Atime: 1100, UID: 7, GID: 8, Nlink: 2, Dev: 1, Ino: 10, Checksum: sumA}
+	other := protocol.FlistEntry{Name: "x", Mode: 0o100600, Size: 6, Mtime: 2000, Atime: 2100, UID: 1, GID: 2, Checksum: sumB}
+	// the same file as "a", though it claims otherwise
+	changed := protocol.FlistEntry{Name: "b", Mode: 0o100700, Size: 99, Mtime: 3000, Atime: 3100, UID: 3, GID: 4, Nlink: 2, Dev: 1, Ino: 10, Checksum: sumB}
+	likeChanged := changed
+	likeChanged.Name, likeChanged.Nlink = "c", 1
+	likeFirst := first
+	likeFirst.Name, likeFirst.Nlink = "d", 1
+	elsewhere := first
+	elsewhere.Name, elsewhere.Dev = "e", 2
+	dir := protocol.FlistEntry{Name: "f", Mode: 0o040755, Nlink: 3, Dev: 1, Ino: 20}
+	dirAgain := dir
+	dirAgain.Name = "g"
+	link := protocol.FlistEntry{Name: "l", Mode: 0o120777, Size: 1, Mtime: 1000, LinkTarget: "a", Nlink: 2, Dev: 1, Ino: 30}
+	linkAgain := link
+	linkAgain.Name = "m"
+	entries := []protocol.FlistEntry{first, other, changed, likeChanged, likeFirst, elsewhere, dir, dirAgain, link, linkAgain}
+
+	// what the reader is to make of them: the index of each group's first entry, and the entry whose metadata each one has
+	groups := map[string]int32{"a": 0, "b": 0, "e": 5, "l": 8, "m": 8}
+	standIns := map[string]protocol.FlistEntry{"b": first, "m": link}
+
+	for _, version := range []int{30, 31, 32} {
+		for _, varint := range []bool{false, true} {
+			for _, preserve := range []bool{true, false} {
+				t.Run(fmt.Sprintf("protocol %d, varint %v, preserve %v", version, varint, preserve), func(t *testing.T) {
+					var buf bytes.Buffer
+					w := protocol.NewFlistWriter(&buf, version, varint)
+					w.SetPreserveHardlinks(preserve)
+					w.SetAlwaysChecksum(true)
+					w.SetAtimes(true)
+					for _, e := range entries {
+						if err := w.WriteEntry(&e); err != nil {
+							t.Fatalf("write %s: %v", e.Name, err)
+						}
+					}
+					if err := w.WriteEndMarker(0); err != nil {
+						t.Fatalf("write end: %v", err)
+					}
+
+					r := protocol.NewFlistReader(&buf, version, varint)
+					r.SetPreserveHardlinks(preserve)
+					r.SetAlwaysChecksum(true)
+					r.SetAtimes(true)
+					got, err := readAll(r)
+					if err != nil || len(got) != len(entries) {
+						t.Fatalf("read %d entries, %v", len(got), err)
+					}
+					for i, want := range entries {
+						ndx, grouped := groups[want.Name]
+						grouped = grouped && preserve
+						if standIn, ok := standIns[want.Name]; ok && preserve {
+							standIn.Name = want.Name
+							want = standIn
+						}
+						e := got[i]
+						if e.Hlinked != grouped || grouped && e.HlinkNdx != ndx {
+							t.Errorf("%s: group = %v/%d, want %v/%d", want.Name, e.Hlinked, e.HlinkNdx, grouped, ndx)
+						}
+						if e.Name != want.Name || e.Mode != want.Mode || e.Size != want.Size || e.Mtime != want.Mtime || e.UID != want.UID || e.GID != want.GID || e.LinkTarget != want.LinkTarget {
+							t.Errorf("entry %d = %+v, want %+v", i, *e, want)
+						}
+						if want.Mode&0o170000 != 0o040000 && e.Atime != want.Atime {
+							t.Errorf("%s: atime = %d, want %d", want.Name, e.Atime, want.Atime)
+						}
+						if want.Mode&0o170000 == 0o100000 && !bytes.Equal(e.Checksum, want.Checksum) {
+							t.Errorf("%s: checksum = %x, want %x", want.Name, e.Checksum, want.Checksum)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestFlistHardlinkWriteAbbreviated pins the bytes of a later member of a group: its flags, name, and the index of the first.
+func TestFlistHardlinkWriteAbbreviated(t *testing.T) {
+	var buf bytes.Buffer
+	w := protocol.NewFlistWriter(&buf, 30, false)
+	entry := protocol.FlistEntry{Name: "a", Mode: 0o100644, Size: 5, Mtime: 1000, Nlink: 2, Dev: 1, Ino: 10}
+	if err := w.WriteEntry(&entry); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	buf.Reset()
+	entry.Name = "b"
+	if err := w.WriteEntry(&entry); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	want := &hlinkWire{t: t}
+	// upstream sets the "same as before" flags of such an entry too, though no fields follow for them to leave out
+	want.name(protocol.XmitHlinked|sameStat, "b")
+	want.must(protocol.WriteVarint(want, 0))
+	if !bytes.Equal(buf.Bytes(), want.Bytes()) {
+		t.Errorf("abbreviated entry = % x, want % x", buf.Bytes(), want.Bytes())
 	}
 }
 

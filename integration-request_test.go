@@ -35,6 +35,20 @@ func requestFixture(t *testing.T) string {
 	if err := os.Chmod(filepath.Join(src, "hello.txt"), 0o755|os.ModeSetgid); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
+	// hard links: across directories, within one, between symbolic links, and to a name outside the module
+	outside := t.TempDir()
+	writeFiles(t, outside, map[string][]byte{"elsewhere": []byte("elsewhere\n")}, old)
+	for name, first := range map[string]string{
+		"sub/hello-again": filepath.Join(src, "hello.txt"),
+		"sub/leaf-again":  filepath.Join(src, "sub/deep/leaf.txt"),
+		"sub/leaf-thrice": filepath.Join(src, "sub/deep/leaf.txt"),
+		"sue/link-again":  filepath.Join(src, "link"),
+		"lonely":          filepath.Join(outside, "elsewhere"),
+	} {
+		if err := os.Link(first, filepath.Join(src, name)); err != nil {
+			t.Fatalf("link: %v", err)
+		}
+	}
 	for _, dir := range []string{"sub/deep", "sub", "sue", "."} {
 		if err := os.Chtimes(filepath.Join(src, dir), old, old); err != nil {
 			t.Fatalf("chtimes: %v", err)
@@ -43,10 +57,14 @@ func requestFixture(t *testing.T) string {
 	return src
 }
 
-// snapshot describes the tree under dir, one line per entry.  Modification times are only recorded when old, since anything recent was not preserved.
+// snapshot describes the tree under dir, one line per entry, naming for a hard link the first name of its file.  Modification times are only recorded when old, since anything recent was not preserved.
 func snapshot(t *testing.T, dir string) []string {
 	t.Helper()
-	var lines []string
+	var (
+		lines []string
+		names []string // of the files met so far, alongside their infos
+		infos []fs.FileInfo
+	)
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -77,6 +95,12 @@ func snapshot(t *testing.T, dir string) []string {
 		if info.Mode()&fs.ModeSymlink == 0 && info.ModTime().Year() < 2005 {
 			line += " " + info.ModTime().UTC().Format(time.RFC3339)
 		}
+		if !info.IsDir() {
+			if i := slices.IndexFunc(infos, func(other fs.FileInfo) bool { return os.SameFile(other, info) }); i >= 0 {
+				line += fmt.Sprintf(" = %q", names[i])
+			}
+			names, infos = append(names, rel), append(infos, info)
+		}
 		lines = append(lines, line)
 		return nil
 	})
@@ -103,6 +127,16 @@ func exitCode(err error) int {
 	return -1
 }
 
+// oldClientRemark is what a real daemon adds to the output of a client speaking a very old protocol.
+const oldClientRemark = "Client is very old version of rsync, upgrade recommended.\n"
+
+// sortedLines is the lines of a client's output without regard to their order, which follows the timing of what it does.
+func sortedLines(out string) []string {
+	lines := strings.Split(out, "\n")
+	slices.Sort(lines)
+	return lines
+}
+
 // TestIntegration_RsyncClientRequests compares our Server with a real daemon serving the same directory, over the ways a client can ask for things: every one must end with the same exit status and the same files.
 func TestIntegration_RsyncClientRequests(t *testing.T) {
 	if testing.Short() {
@@ -120,6 +154,7 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 		since   int               // the oldest client protocol the request is meaningful for
 		exit    int               // the status a real daemon gives
 		cannot  []string          // clients which cannot make this request at all
+		says    bool              // the client's output must be the same too
 	}
 	root := []string{""}
 	old := []string{"rsync_2.6.0"} // predates the option, or naming several rsync:// sources
@@ -151,6 +186,12 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 		{name: "links without owners", options: []string{"-rlpt"}, paths: root},
 		{name: "numeric ids", options: []string{"-a", "--numeric-ids"}, paths: root},
 		{name: "hard links", options: []string{"-aH"}, paths: root},
+		{name: "hard links within a directory", options: []string{"-aH"}, paths: []string{"sub/"}},
+		{name: "hard links across sources", options: []string{"-aH"}, paths: []string{"hello.txt", "sub"}, cannot: old},
+		{name: "hard link named twice", options: []string{"-aH"}, paths: []string{"sub/", "sub/leaf-again"}, cannot: old},
+		{name: "hard links over separate copies", options: []string{"-aH"}, paths: root, basis: map[string][]byte{"hello.txt": []byte("hello\n"), "sub/hello-again": []byte("stale\n"), "sub/leaf-thrice": []byte("leaf\n")}},
+		// a client reports the names it links to one it has, and tells the daemon of them; without --no-inc-recursive the real daemon would list in pieces, and the client report in another order
+		{name: "hard links itemized", options: []string{"-aHi", "--no-inc-recursive"}, paths: root, says: true, cannot: old},
 		{name: "dry run", options: []string{"-an"}, paths: root},
 		{name: "delete", options: []string{"-a", "--delete"}, paths: root, basis: map[string][]byte{"extra": []byte("x"), "sub/extra": []byte("y")}},
 		{name: "in place", options: []string{"-a", "--inplace", "--no-whole-file"}, paths: []string{"big"}, basis: map[string][]byte{"big": append([]byte("shifted forward"), boundaryFiles()["f262144"]...)}, cannot: old},
@@ -191,7 +232,7 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 					gotCode, gotTree, gotOut := run(func(args ...string) (string, error) {
 						return pullFromServer(t, peer, src, testAuth{}, args...)
 					})
-					if gotCode != wantCode || !slices.Equal(gotTree, wantTree) {
+					if gotCode != wantCode || !slices.Equal(gotTree, wantTree) || req.says && !slices.Equal(sortedLines(gotOut), sortedLines(strings.ReplaceAll(wantOut, oldClientRemark, ""))) {
 						t.Errorf("exit %d, tree:\n\t%s\nwant exit %d, tree:\n\t%s\nour output:\n%s\nreference output:\n%s", gotCode, strings.Join(gotTree, "\n\t"), wantCode, strings.Join(wantTree, "\n\t"), gotOut, wantOut)
 					}
 				})
@@ -210,7 +251,7 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 					}
 					got, gotErr := pullFromServer(t, peer, src, testAuth{}, append(slices.Clone(flags), moduleURL(p))...)
 					// the real daemon also remarks on very old clients
-					want = strings.ReplaceAll(want, "Client is very old version of rsync, upgrade recommended.\n", "")
+					want = strings.ReplaceAll(want, oldClientRemark, "")
 					if got != want || exitCode(gotErr) != exitCode(wantErr) {
 						t.Errorf("listing %q: exit %d:\n%s\nwant exit %d:\n%s", p, exitCode(gotErr), got, exitCode(wantErr), want)
 					}

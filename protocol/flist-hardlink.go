@@ -57,3 +57,34 @@ func (r *FlistReader) readHlinkReference(entry *FlistEntry, xflags int) (*FlistE
 	r.used++
 	return entry, nil
 }
+
+// hlinkID is how a filesystem says which names are the same file.
+type hlinkID struct{ dev, ino int64 }
+
+// hlinkHead is the first entry written of a hard link group, and its index.
+type hlinkHead struct {
+	ndx   int32
+	entry FlistEntry
+}
+
+// writeHlinkReference finishes an abbreviated hard link entry with the index of the first entry of its group.  The reader takes the rest of the fields from that entry, so they are what the next one is compared with.
+//
+// Source: .upstream/flist.c, `if (first_hlink_ndx >= first_ndx)` in send_file_entry.
+func (w *FlistWriter) writeHlinkReference(head *hlinkHead) error {
+	if err := WriteVarint(w.w, head.ndx); err != nil {
+		return err
+	}
+	entry := &head.entry
+	w.lastMode, w.lastMtime = entry.Mode, entry.Mtime
+	if w.hasAtimes && entry.Mode&0o170000 != 0o040000 {
+		w.lastAtime = entry.Atime
+	}
+	if w.preserveUID {
+		w.lastUID = entry.UID
+	}
+	if w.preserveGID {
+		w.lastGID = entry.GID
+	}
+	w.used++
+	return nil
+}

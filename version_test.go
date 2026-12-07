@@ -319,7 +319,7 @@ func TestVersionFlistEntryWire(t *testing.T) {
 		}
 	}
 
-	// the 28-29 hard-link gate: Nlink > 1 sets XMIT_HLINKED (bit 9, high byte 0x02, gaining XMIT_EXTENDED_FLAGS) only in proto 28-29; below 28 regular files carry the dev/ino longints unconditionally with no flag, and from 30 on the encoding moves to the back-reference form (no flag on an entry without HlinkNdx)
+	// the hard link gates: from proto 28 Nlink > 1 sets XMIT_HLINKED (bit 9, high byte 0x02, gaining XMIT_EXTENDED_FLAGS); below 30 the dev/ino longints follow (unconditionally and with no flag below 28), and from 30 they are gone, the first entry of a group also carrying XMIT_HLINK_FIRST (bit 12)
 	hlinked := *entry
 	hlinked.Nlink = 2
 	hlinked.Dev = 7
@@ -359,7 +359,7 @@ func TestVersionFlistEntryWire(t *testing.T) {
 		{
 			30,
 			[]byte{
-				0x01,
+				0x04, 0x12,
 				0x05, 'a', '.', 't', 'x', 't',
 				0x00, 0x05, 0x00,
 				0x65, 0x00, 0xf1, 0x53,
@@ -464,11 +464,14 @@ func TestVersionFlistRoundTrip(t *testing.T) {
 				if got.LinkTarget != want.LinkTarget {
 					t.Errorf("entry %d link target = %q, want %q", i, got.LinkTarget, want.LinkTarget)
 				}
-				// hard-link identity: transmitted as dev/ino below proto 30 (flagged at 28-29, unconditional below 28 for regular files), replaced by the back-reference encoding from 30
+				// hard-link identity: transmitted as dev/ino below proto 30 (flagged at 28-29, unconditional below 28 for regular files), and as a group named by the index of its first entry from 30
 				if v < 30 && want.Nlink > 1 {
 					if got.Dev != want.Dev || got.Ino != want.Ino {
 						t.Errorf("entry %d dev/ino = %d/%d, want %d/%d", i, got.Dev, got.Ino, want.Dev, want.Ino)
 					}
+				}
+				if grouped := v >= 30 && want.Nlink > 1; got.Hlinked != grouped || grouped && got.HlinkNdx != int32(i) {
+					t.Errorf("entry %d hard link group = %v/%d, want %v/%d", i, got.Hlinked, got.HlinkNdx, grouped, i)
 				}
 			}
 			// the end marker terminates the list
