@@ -39,8 +39,8 @@ func (c *Client) list(q query) (entries []*protocol.FlistEntry, incomplete, err 
 // readList reads the file list sent in answer to q, with its id lists and I/O errors, leaving the session at the start of the selector phase.  Entries which were not asked for are a protocol error.
 func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete, err error) {
 	fr := protocol.NewFlistReader(s.in, s.version, s.varintFlist)
-	// the options requested uid, gid, devices, and links, but no hard links
-	fr.SetPreserveHardlinks(false)
+	// the options requested uid, gid, devices, links, and hard links
+	fr.SetPreserveHardlinks(true)
 
 	var unrepresentable []string
 	for {

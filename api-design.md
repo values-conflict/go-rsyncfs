@@ -710,10 +710,7 @@ type ServerModule struct {
     Name    string // module name
     Comment string // displayed in #list
 
-    // FS is the filesystem served.  Paths chosen by clients are confined to
-    // it, including through its symbolic links, but an implementation such as
-    // os.DirFS does not defend against a link being swapped in while a
-    // request is running; prefer the filesystem of an os.Root.
+    // FS is the filesystem served.  Paths chosen by clients are confined to it, including through its symbolic links, but an implementation such as os.DirFS does not defend against a link being swapped in while a request is running; prefer the filesystem of an os.Root, though until Go opens the directories above a name for searching alone (https://go.dev/issue/81605) it cannot serve names below a directory which the server can search but not read.
     //
     // A file is sent as it is read, as far as the size its Stat reported when it was opened.
     FS fs.FS
@@ -846,7 +843,8 @@ func BufPipe() (a, b io.ReadWriteCloser)
 - Symbolic links: the daemon resolves links among a name's directories; the Client follows a final one itself for `Open` and `Stat`, refusing absolute targets and any which leave the module, up to 40 deep.
 - File data streams: `Read` pulls from the connection as the caller consumes it, with no buffering of whole files and no goroutines.  The protocol's checksum covers the whole file, so it can only be verified at the end: a mismatch is returned by `Read` in place of `io.EOF`, and data already read must then be discarded.  `Close` before the end just hangs up.
 - Every error from an `fs.FS` method is an `*fs.PathError`.
-- `FileInfo.Sys()` returns the entry's `*protocol.FlistEntry`, which carries what `io/fs` has no room for (ownership, device numbers, etc).
+- `FileInfo.Sys()` returns the entry's `*protocol.FlistEntry`, which carries what `io/fs` has no room for (ownership, device numbers, hard links, etc).
+- Hard links are asked for (`-H`) and reported as the daemon gives them, which depends on the protocol version in use.  From protocol 30, `Hlinked` says that the file has other names and `HlinkNdx` is only a position in the daemon's list, so it means nothing outside one listing.  Below 30 (for every regular file below 28, and for those with several links in 28 and 29) the entry holds the daemon's own `Dev` and `Ino`, which match across directories.  A single request cannot say more than that, since a daemon only groups hard links within one request.
 - `io.ReaderAt` is intentionally **not** implemented: the protocol has no random access, and supporting it would mean caching, which belongs in the caller.
 
 ### Root mode: module comment representation

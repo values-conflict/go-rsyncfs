@@ -106,11 +106,11 @@ func serveOne(conn io.ReadWriter, dir, password string) error {
 	return s.HandleConnection(conn)
 }
 
-// askHardlinks rewrites the arguments a [Client] sends so that the daemon is also asked for -H and -c, which the Client itself has no use for.
-type askHardlinks struct{ io.ReadWriteCloser }
+// askChecksums rewrites the arguments a [Client] sends so that the daemon is also asked for -c, which the Client itself has no use for.
+type askChecksums struct{ io.ReadWriteCloser }
 
-func (c askHardlinks) Write(p []byte) (int, error) {
-	if _, err := c.ReadWriteCloser.Write(bytes.Replace(p, []byte("-logDtp"), []byte("-HclogDtp"), 1)); err != nil {
+func (c askChecksums) Write(p []byte) (int, error) {
+	if _, err := c.ReadWriteCloser.Write(bytes.Replace(p, []byte("-logDtpH"), []byte("-clogDtpH"), 1)); err != nil {
 		return 0, err
 	}
 	return len(p), nil

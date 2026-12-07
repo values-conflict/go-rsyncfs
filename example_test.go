@@ -3,6 +3,7 @@ package rsyncfs
 // Runnable examples of the main Server and Client entry points.  The data comes from in-memory [fstest.MapFS] values and the transport is loopback TCP: one listener standing in for the daemon's accept loop, one [Server.HandleConnection] goroutine per accepted connection -- the library itself owns neither sockets nor goroutines.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -139,6 +140,60 @@ func ExampleServer_auth() {
 	// Output:
 	// hello, rsync!
 	// open hello.txt: read server response: auth failed on module data
+}
+
+// ExampleServer_access limits modules by the address of the peer -- the "hosts allow" and "hosts deny" of rsyncd.conf.  The library never sees an address, but the caller's accept loop does, so it gives each connection a [Server] holding just the modules that peer may use.  A [Server] is only a list of modules, so making one for each connection costs nothing, and a module a peer may not use is unknown to it, as with upstream's "list = no".
+func ExampleServer_access() {
+	public := &ServerModule{Name: "public", FS: fstest.MapFS{"readme": &fstest.MapFile{Data: []byte("for everyone")}}}
+	private := &ServerModule{Name: "private", FS: fstest.MapFS{"readme": &fstest.MapFile{Data: []byte("for the office")}}}
+
+	// the caller's own rules, here by prefix (a real one would parse the address and match networks)
+	allowed := func(addr string) []*ServerModule {
+		if strings.HasPrefix(addr, "10.") {
+			return []*ServerModule{public, private}
+		}
+		return []*ServerModule{public}
+	}
+	// connect stands for accepting a connection from addr
+	connect := func(addr string) func(string) (io.ReadWriteCloser, error) {
+		return func(string) (io.ReadWriteCloser, error) {
+			server, err := NewServer(allowed(addr)...)
+			if err != nil {
+				return nil, err
+			}
+			serverConn, clientConn := BufPipe()
+			go func() {
+				defer serverConn.Close()
+				_ = server.HandleConnection(serverConn) // a real daemon would log this
+			}()
+			return clientConn, nil
+		}
+	}
+
+	for _, addr := range []string{"10.0.0.7", "192.0.2.1"} {
+		modules, err := fs.ReadDir(&Client{Dial: connect(addr)}, ".")
+		if err != nil {
+			panic(err)
+		}
+		for _, m := range modules {
+			// the entries beginning with "." carry the modules' comments
+			if strings.HasPrefix(m.Name(), ".") {
+				continue
+			}
+			data, err := fs.ReadFile(&Client{Module: m.Name(), Dial: connect(addr)}, "readme")
+			fmt.Printf("%s sees %s: %s %v\n", addr, m.Name(), data, err)
+		}
+		// asking for a module by name does not find a hidden one either
+		_, err = fs.ReadFile(&Client{Module: "private", Dial: connect(addr)}, "readme")
+		fmt.Printf("%s asks for private: found = %t\n", addr, !errors.Is(err, fs.ErrNotExist))
+	}
+
+	// Output:
+	// 10.0.0.7 sees private: for the office <nil>
+	// 10.0.0.7 sees public: for everyone <nil>
+	// 10.0.0.7 asks for private: found = true
+	// 192.0.2.1 sees public: for everyone <nil>
+	// 192.0.2.1 asks for private: found = false
 }
 
 // ExampleClient_rootMode creates a [Client] with no Module, where the modules are top-level directories.

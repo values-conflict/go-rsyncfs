@@ -107,7 +107,7 @@ func FileChecksum(data []byte, digest string, version int, seed int32) []byte {
 	return h.Sum(nil)
 }
 
-// SupportedChecksums returns the transfer checksums offered in negotiation, in upstream's order of preference (valid_checksums).
+// SupportedChecksums returns the transfer checksums offered in negotiation, in upstream's order of preference (valid_checksums).  The xxHash ones which upstream puts first when it has them are not offered, and goals.md says why.
 func SupportedChecksums() []string {
 	return []string{"md5", "md4", "sha1"}
 }

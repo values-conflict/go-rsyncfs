@@ -41,11 +41,12 @@ A single `*Client` or `*Server` instance should be reusable across multiple oper
 
 ## Authentication / Access Control
 
-Authentication and access control are **optional features provided via callbacks** supplied by the user, not implemented natively in the library.  This means:
+Authentication is an **optional feature provided via a callback** supplied by the user, and access control is left to the caller, so neither is implemented natively in the library.  This means:
 
-- `Server` accepts optional callback functions for auth challenges (username/password verification), ACL checks (`hosts allow/deny` equivalent), etc
+- `ServerModule` accepts an optional callback for auth challenges (username/password verification)
+- Access control (the `hosts allow/deny` equivalent) needs no callback because the caller already has the peer's address, which the library never sees: a `Server` is only a list of modules and costs nothing to make, so the caller gives each connection a `Server` with just the modules that peer may use (any other is an unknown module, as upstream's `list = no` makes it)
 - A caller implementing a full rsync daemon can wire up `secrets file` parsing and host matching externally
-- If no callbacks are provided, the server operates in open/anonymous mode
+- If no callback is provided, the server operates in open/anonymous mode
 
 ## Module Configuration
 
@@ -79,7 +80,7 @@ Model the *minimal* amount of rsyncd.conf directives necessary.  Prefer callback
 
 - `read only` -- direct option on ServerModule (maps cleanly to FS writability state)
 - `auth users` / `secrets file` -- callback-based (caller parses secrets files)
-- `hosts allow/deny` -- callback-based (caller does IP matching)
+- `hosts allow/deny` -- caller-managed (the caller does the IP matching and builds each connection's `Server` from the modules the peer may use)
 - `max connections` -- TBD, possibly callback or caller-managed (because "simultaneous connections" aren't something this library manages - it only gets one at a time)
 
 ## File Metadata Support
@@ -120,6 +121,7 @@ This is explicitly a later-phase goal.  The shape of partial transfer support wh
 - **Compression** (`--compress` equivalent): out-of-scope initially, in-scope eventually
   - Ideally this could be implemented externally (e.g., caller wraps the stream with `gzip.Reader`/`gzip.Writer`) but that may not be feasible given rsync's multiplexed I/O layer -- TBD during implementation
 - **Checksum algorithms**: support whatever digest algorithms are negotiated per protocol version (MD4, MD5, SHA variants as advertised in greeting exchange)
+  - the xxHash family (`xxh128`, `xxh3`, `xxh64`) is deliberately not offered: upstream treats it as an optional build feature, so every peer must also speak MD5, which is then what gets negotiated, and the only gain is speed (MD5 runs at about 900 MB/s on one core here, which is beyond most links); `xxh3` and `xxh128` would take a third-party module or a large amount of our own code, and `xxh64` alone would never be upstream's first choice.  Revisit if checksum speed is ever shown to limit a transfer, and then write it ourselves, checking it against the upstream builds from 3.2.0 on, which have it
 
 ## Package Organization
 

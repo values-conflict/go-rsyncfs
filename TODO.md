@@ -3,12 +3,9 @@
 
 - should we summarize the relevant tianonfmt rules here somewhere so they're easier/quicker to reference?  maybe make the upstream tianonfmt docs themselves tighter somehow?
 
-- upstream prefers the xxHash transfer checksums; are those worth a third-party dependency?
+- let a `Client` ask for a whole tree in one request, instead of one connection per directory
+  - it is also the only way to match up hard links across directories: from protocol 30 a daemon only groups hard links within one request, and `Client` lists a single entry or directory at a time
+  - it is in tension with `goals.md` asking each operation for only what it needs
 
-- add the access control callback (a `hosts allow/deny` equivalent) which `goals.md` calls for, or change the goal
-  - a caller can already filter by address before `HandleConnection`, but not per module; the library never sees the address, so how should it reach the callback?
-
-- report hard links through `Client`
-  - from protocol 30 the wire only groups entries within one file list, and `Client` lists a single entry or directory at a time, so links in different directories cannot be matched up
-
-- can a module backed by `os.Root` work below search-only directories?  Go's `rootOpenDir` opens each parent for reading rather than with `O_PATH`, so it needs a change in Go or an `fs.FS` of our own
+- `os.Root` cannot serve names below a directory which can be searched but not read, since Go opens each parent for reading rather than with `O_PATH` (https://go.dev/issue/81605, with a change open to fix it in https://go.dev/cl/838745)
+  - once a Go release fixes it, drop the notes about it from `api-design.md` and `ServerModule.FS`, and raise the Go version in `go.mod`

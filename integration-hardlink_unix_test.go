@@ -46,7 +46,7 @@ func TestIntegration_FlistHardlinks(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return askHardlinks{conn}, nil
+				return askChecksums{conn}, nil
 			}}
 			s, err := c.connect(query{path: ".", contents: true})
 			if err != nil {
@@ -146,6 +146,27 @@ func TestIntegration_FlistHardlinks(t *testing.T) {
 					}
 				}
 			}
+		})
+	}
+}
+
+// TestIntegration_ClientHardLinks reads hard links from a real daemon through a [Client].
+func TestIntegration_ClientHardLinks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in -short mode")
+	}
+	src := linkTree(t)
+	config := writeDaemonConfig(t, src)
+
+	for _, peer := range rsyncPeers(t) {
+		t.Run(peer.name, func(t *testing.T) {
+			t.Parallel()
+			version := peer.protocol
+			if version == 0 {
+				version, _ = daemonProtoVersionFor(t, peer.bin)
+			}
+			c := &Client{Module: testModule, Greeting: protocol.Greeting{Version: peer.protocol}, Dial: socketDaemon(t, peer.bin, config)}
+			checkLinkReport(t, c, version)
 		})
 	}
 }

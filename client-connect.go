@@ -23,9 +23,9 @@ type query struct {
 // firstDirsVersion is the first protocol whose daemons can all be asked for a directory without recursion (-d).  Older ones are asked for recursion limited by a filter rule (see shallowRule).
 const firstDirsVersion = 29
 
-// args builds the command line which asks for q (upstream server_options for a metadata-preserving pull): -l (symlinks), -o (owner), -g (group), -D (devices and specials), -t (times), -p (perms), and either -d or -r.  When byRules is set the whole module is asked for, and [query.rules] say what is wanted of it.  -v is deliberately omitted so the daemon stays quiet on the multiplexed message channel.
+// args builds the command line which asks for q (upstream server_options for a metadata-preserving pull): -l (symlinks), -o (owner), -g (group), -D (devices and specials), -t (times), -p (perms), -H (hard links), and either -d or -r.  When byRules is set the whole module is asked for, and [query.rules] say what is wanted of it.  -v is deliberately omitted so the daemon stays quiet on the multiplexed message channel.
 func (q query) args(module string, version int, byRules bool) ([]string, error) {
-	options := "-logDtp"
+	options := "-logDtpH"
 	if version >= firstDirsVersion && !byRules {
 		options += "d"
 	} else {

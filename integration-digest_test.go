@@ -166,7 +166,7 @@ func TestIntegration_ClientSHA1(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return askHardlinks{conn}, nil
+				return askChecksums{conn}, nil
 			}
 			s, err := c.connect(query{path: ".", contents: true})
 			if err != nil {

@@ -35,10 +35,7 @@ type ServerModule struct {
 	Name    string // module name
 	Comment string // displayed in #list
 
-	// FS is the filesystem served.  Paths chosen by clients are confined to
-	// it, including through its symbolic links, but an implementation such as
-	// [os.DirFS] does not defend against a link being swapped in while a
-	// request is running; prefer the filesystem of an [os.Root].
+	// FS is the filesystem served.  Paths chosen by clients are confined to it, including through its symbolic links, but an implementation such as [os.DirFS] does not defend against a link being swapped in while a request is running; prefer the filesystem of an [os.Root], though until Go opens the directories above a name for searching alone (https://go.dev/issue/81605) it cannot serve names below a directory which the server can search but not read.
 	//
 	// A file is sent as it is read, as far as the size its Stat reported when it was opened.
 	FS fs.FS

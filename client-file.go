@@ -29,7 +29,7 @@ func (i *fileInfo) Mode() fs.FileMode  { return i.mode }
 func (i *fileInfo) ModTime() time.Time { return i.modTime }
 func (i *fileInfo) IsDir() bool        { return i.mode.IsDir() }
 
-// Sys returns the [*protocol.FlistEntry] the daemon sent, which carries what io/fs has no room for (ownership, device numbers, etc), or nil.
+// Sys returns the [*protocol.FlistEntry] the daemon sent, which carries what io/fs has no room for (ownership, device numbers, hard links, etc), or nil.  What it says of hard links depends on the protocol version in use: from 30 [protocol.FlistEntry.Hlinked] means that the file has other names, and [protocol.FlistEntry.HlinkNdx] is only a position in the daemon's list; below 30 the device and inode numbers are the daemon's own, so names of one file have the same pair (see [protocol.FlistEntry]).
 func (i *fileInfo) Sys() any {
 	if i.entry == nil {
 		return nil
