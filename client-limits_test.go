@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -126,6 +127,8 @@ func TestClientBoundsFileLists(t *testing.T) {
 		wantErr error
 	}{
 		{"within the budget", names, need(names...), nil},
+		{"unset", names, 0, nil},
+		{"negative", names, -1, nil},
 		{"one byte over", names, need(names...) - 1, errListTooLarge},
 		{"a few very long names", []string{long, long + "1", long + "2"}, need(long, long+"1", long+"2") - 1, errListTooLarge},
 	} {
@@ -139,6 +142,45 @@ func TestClientBoundsFileLists(t *testing.T) {
 			if tt.wantErr == nil && len(entries) != len(tt.names) {
 				t.Errorf("readList returned %d entries, want %d", len(entries), len(tt.names))
 			}
+		})
+	}
+}
+
+// TestClientMaxListMemory checks that how much a file list may take is the Client's to say, through the whole of a request, and that the error says what to change.
+func TestClientMaxListMemory(t *testing.T) {
+	m := fstest.MapFS{}
+	for i := range 100 {
+		m[fmt.Sprintf("d/file-%03d", i)] = &fstest.MapFile{Data: []byte("x"), Mode: 0o644}
+	}
+	for _, tt := range []struct {
+		name  string
+		limit int64
+		ok    bool
+	}{
+		{"unset", 0, true},
+		{"room for it all", 1 << 20, true},
+		{"room for far too few", 5 * entryOverhead, false},
+		{"no limit to speak of", math.MaxInt64, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := NewServer(&ServerModule{Name: "m", FS: m})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dial, _ := dialServer(t, s)
+				c := &Client{Module: "m", Dial: dial, MaxListMemory: tt.limit}
+				entries, err := c.ReadDir("d")
+				if tt.ok {
+					if err != nil || len(entries) != 100 {
+						t.Fatalf("ReadDir = %d entries, %v; want 100 entries", len(entries), err)
+					}
+					return
+				}
+				if !errors.Is(err, errListTooLarge) || !strings.Contains(err.Error(), "MaxListMemory") {
+					t.Fatalf("ReadDir = %d entries, %v; want an error naming Client.MaxListMemory", len(entries), err)
+				}
+			})
 		})
 	}
 }

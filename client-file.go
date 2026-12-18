@@ -99,7 +99,7 @@ type file struct {
 	err     error  // why nothing more will arrive: io.EOF once the data has been verified
 }
 
-// maxGrowth is how much more than its listed size a file may be sent: one which is being appended to can grow between the listing and the transfer, but a daemon which sends more than twice the size and a megabyte besides is not describing the same file, and a caller who reads until the end of the file (fs.ReadFile does) would otherwise have no limit on what it takes.
+// maxGrowth is how much more than its listed size a file may be sent: one which is being appended to can grow between the listing and the transfer, but a daemon which sends more than twice the size and a megabyte besides is not describing the same file, and a caller who reads until the end of the file (fs.ReadFile does) would otherwise have no limit on what it takes.  It is not a field of [Client], unlike [Client.MaxListMemory]: upstream has no such limit, since its sender sends the size it found when it opened the file, which only differs from the listing if the file grew in the round trip between the two, so no daemon which is not lying comes near it; and a caller who wants less has [io.LimitReader].
 func maxGrowth(size int64) int64 { return size + 1<<20 }
 
 var (

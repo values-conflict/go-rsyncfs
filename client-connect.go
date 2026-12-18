@@ -101,7 +101,7 @@ type session struct {
 	byRules bool
 	// listed is the number of entries in the file list as the daemon sent it
 	listed int
-	// maxList is the memory one file list may take, or zero for [maxListMemory]
+	// maxList is the memory one file list may take, or zero (or less) for [DefaultMaxListMemory]
 	maxList int64
 	// fileNdx is the file list index of the entry whose data may be requested
 	fileNdx int32
@@ -119,7 +119,7 @@ func (c *Client) dial(module string) (*session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
-	s := &session{conn: conn, out: conn, ndx: &protocol.NdxState{}, recvNdx: &protocol.NdxState{}}
+	s := &session{conn: conn, out: conn, ndx: &protocol.NdxState{}, recvNdx: &protocol.NdxState{}, maxList: c.MaxListMemory}
 
 	greeting := c.Greeting
 	greeting.ApplyDefaults()

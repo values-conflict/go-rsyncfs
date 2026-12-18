@@ -37,6 +37,13 @@ type Client struct {
 	// `fmt.Fprint` rather than a `*ln` variant.
 	LogSink func(code uint8, text string)
 
+	// MaxListMemory is the memory which one file list may take, since a
+	// daemon would otherwise choose it by sending entries without end: about
+	// 256 bytes an entry, and the length of each name and link target.  A
+	// list which would take more is an error.  Zero, or less, means
+	// [DefaultMaxListMemory].
+	MaxListMemory int64
+
 	// Dial opens a connection to the daemon for one operation.  The module
 	// argument is the target module, or "" for a module listing.  The
 	// Client closes the connection when the operation is over.  A deadline

@@ -16,15 +16,13 @@ import (
 // ErrIncompleteList reports that the daemon hit I/O errors while building a file list, so entries may be missing from it.  [Client.ReadDir] returns it along with the entries which were listed, and a name which cannot be found carries it in addition to [fs.ErrNotExist].
 var ErrIncompleteList = errors.New("incomplete file list: the daemon reported I/O errors")
 
-const (
-	// maxListMemory bounds what one listing may take, which a daemon would otherwise choose by sending entries without end
-	maxListMemory = 512 << 20
+// DefaultMaxListMemory is the memory which one file list may take unless a [Client]'s MaxListMemory says otherwise: 512MB, which holds over a million entries with names of ordinary length.  Upstream limits no more than each single allocation (--max-alloc, 1GB), so a directory of many millions of names which it lists is one which a Client needs to be given more for.
+const DefaultMaxListMemory = 512 << 20
 
-	// entryOverhead is what an entry takes besides its name and link target: the [protocol.FlistEntry], and its share of the slices and maps around it
-	entryOverhead = 256
-)
+// entryOverhead is what an entry takes besides its name and link target: the [protocol.FlistEntry], and its share of the slices and maps around it.
+const entryOverhead = 256
 
-var errListTooLarge = fmt.Errorf("the daemon's file list is larger than %d MiB", maxListMemory>>20)
+var errListTooLarge = errors.New("the daemon's file list is larger than Client.MaxListMemory allows")
 
 // list asks the daemon for q, in a connection of its own, and returns the entries having checked that they are what was asked for.  incomplete is non-nil when some entries may be missing.
 func (c *Client) list(q query) (entries []*protocol.FlistEntry, incomplete, err error) {
@@ -53,10 +51,11 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 	fr.SetPreserveHardlinks(true)
 
 	var unrepresentable []string
-	budget := s.maxList
-	if budget == 0 {
-		budget = maxListMemory
+	limit := s.maxList
+	if limit <= 0 {
+		limit = DefaultMaxListMemory
 	}
+	budget := limit
 	for {
 		e, err := fr.ReadEntry()
 		if err == io.EOF {
@@ -66,7 +65,7 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 			return nil, nil, fmt.Errorf("read file list: %w", s.mr.WithXferDiags(err))
 		}
 		if budget -= entryOverhead + int64(len(e.Name)+len(e.LinkTarget)); budget < 0 {
-			return nil, nil, errListTooLarge
+			return nil, nil, fmt.Errorf("%w (%d bytes)", errListTooLarge, limit)
 		}
 		switch {
 		case s.byRules:

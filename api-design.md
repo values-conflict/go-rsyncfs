@@ -808,11 +808,21 @@ type Client struct {
     // the Client is used concurrently.
     LogSink func(code uint8, text string)
 
+    // MaxListMemory is the memory which one file list may take: about 256
+    // bytes an entry, and the length of each name and link target.  A list
+    // which would take more is an error.  Zero, or less, means
+    // DefaultMaxListMemory.
+    MaxListMemory int64
+
     // Dial opens a connection to the daemon for one operation.  The module
     // argument is the target module, or "" for a module listing.  The Client
     // closes the connection when the operation is over.
     Dial func(module string) (io.ReadWriteCloser, error)
 }
+
+// DefaultMaxListMemory is 512MB, which holds over a million entries with names
+// of ordinary length.
+const DefaultMaxListMemory = 512 << 20
 
 var (
     _ fs.FS         = (*Client)(nil)
@@ -863,7 +873,7 @@ func BufPipe() (a, b io.ReadWriteCloser)
 - Releases of rsync before 3.0 (known by their bare greeting) can take a requested name beginning with "-" for options.  Such a name is asked for as the module root, recursively, behind filter rules keeping only it and the directories on the way, which the daemon never reads as options.  The daemon cannot then follow symbolic links among those directories, so the Client does.
 - Symbolic links: the daemon resolves links among a name's directories; the Client follows a final one itself for `Open` and `Stat`, refusing absolute targets and any which leave the module, up to 40 deep.
 - File data streams: `Read` pulls from the connection as the caller consumes it, with no buffering of whole files and no goroutines.  The protocol's checksum covers the whole file, so it can only be verified at the end: a mismatch is returned by `Read` in place of `io.EOF`, and data already read must then be discarded.  `Close` before the end just hangs up.  A file may be sent a little longer than it was listed (it can grow in between, and an appended log often does), but not by more than its size and a megabyte: past that `Read` fails, so that a daemon which does not stop cannot make `fs.ReadFile` take everything it is given.
-- A daemon does not choose how much a `Client` keeps or how long it reads.  A file list may take 512MB (about 256 bytes an entry and the length of each name), the lines of a message of the day or a module listing which are not modules are read up to 65536, a listing holds at most 4096 modules, and a daemon which asks for authentication more than three times gets no more answers, since each says what the password hashes to for a challenge it chose.  A transport which is slow rather than large is for the caller to give a deadline (in `Dial`).
+- A daemon does not choose how much a `Client` keeps or how long it reads.  A file list may take 512MB unless `Client.MaxListMemory` says otherwise (about 256 bytes an entry and the length of each name), the lines of a message of the day or a module listing which are not modules are read up to 65536, a listing holds at most 4096 modules, and a daemon which asks for authentication more than three times gets no more answers, since each says what the password hashes to for a challenge it chose.  A transport which is slow rather than large is for the caller to give a deadline (in `Dial`).
 - Every error from an `fs.FS` method is an `*fs.PathError`.
 - `FileInfo.Sys()` returns the entry's `*protocol.FlistEntry`, which carries what `io/fs` has no room for (ownership, device numbers, hard links, etc).
 - Hard links are asked for (`-H`) and reported as the daemon gives them, which depends on the protocol version in use.  From protocol 30, `Hlinked` says that the file has other names and `HlinkNdx` is only a position in the daemon's list, so it means nothing outside one listing.  Below 30 (for every regular file below 28, and for those with several links in 28 and 29) the entry holds the daemon's own `Dev` and `Ino`, which match across directories.  A single request cannot say more than that, since a daemon only groups hard links within one request.
