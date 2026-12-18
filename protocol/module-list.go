@@ -7,13 +7,13 @@ import (
 	"strings"
 )
 
-// maxModules bounds the length of a peer's module listing.
-const maxModules = 64 * 1024
+// maxModules bounds how many modules a peer's listing may hold: no daemon serves more than a few hundred, and each is kept with a name and comment of up to a line apiece.
+const maxModules = 4096
 
 // ReadModuleList reads the daemon's answer to a "#list" request.  Lines which are not tab-separated, such as a message of the day, are skipped, though upstream cannot tell a tab-separated one from a module and neither can this.  From proto 25 on the listing ends with "@RSYNCD: EXIT"; below that the daemon just closes the connection.
 func ReadModuleList(r io.Reader, version int) ([]ModuleInfo, error) {
 	var modules []ModuleInfo
-	for range maxModules {
+	for range maxHandshakeLines {
 		line, err := readLine(r)
 		if errors.Is(err, io.EOF) {
 			if version < 25 {
@@ -31,8 +31,11 @@ func ReadModuleList(r io.Reader, version int) ([]ModuleInfo, error) {
 			return nil, err
 		}
 		if name, comment, ok := strings.Cut(line, "\t"); ok {
+			if len(modules) >= maxModules {
+				return nil, errors.New("module list too long")
+			}
 			modules = append(modules, ModuleInfo{Name: strings.TrimRight(name, " "), Comment: comment})
 		}
 	}
-	return nil, errors.New("module list too long")
+	return nil, errors.New("module list has too many lines")
 }

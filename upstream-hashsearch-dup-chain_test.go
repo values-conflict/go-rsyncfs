@@ -1,8 +1,9 @@
 package rsyncfs
 
-// Port of the upstream testsuite test hashsearch-dup-chain_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test hashsearch-dup-chain_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
-// What the upstream test catches: duplicate-chain handling in hash_search() (match.c, issue #1115).  When one weak checksum covers thousands of *identical* basis blocks, every offset that weak-collides would otherwise re-walk the whole duplicate run (bounded only by MAX_CHAIN_LEN, so a valid block buried behind more than 1024 duplicates would never be found and its data would go out literal).  The 3.5.2 fix unlinks, during the walk, any candidate whose strong digest is identical to the one that just failed (last_false_sum2): the duplicates fall out of the chain on the first collision and the buried valid blocks become reachable with bounded false alarms.
+// What the upstream test catches: duplicate-chain handling in hash_search() (match.c, https://github.com/RsyncProject/rsync/issues/1115).  When one weak checksum covers thousands of *identical* basis blocks, every offset that weak-collides would otherwise re-walk the whole duplicate run (bounded only by MAX_CHAIN_LEN, so a valid block buried behind more than 1024 duplicates would never be found and its data would go out literal).  The 3.5.2 fix unlinks, during the walk, any candidate whose strong digest is identical to the one that just failed (last_false_sum2): the duplicates fall out of the chain on the first collision and the buried valid blocks become reachable with bounded false alarms.
 //
 // Our implementation: the Server's hashSearch (server-match.go) is the ported hash_search and carries the same unlink, along with the pinning of blocks which an --inplace client has at the same offset in both files.
 //
@@ -57,7 +58,7 @@ func runDupChainTransfer(t *testing.T, src, blocks []byte, options ...string) ([
 	done := serve(t, s, serverConn, clientConn)
 
 	// a stalled matcher means a stalled stream: the read deadline is the watchdog (an unbounded chain walk over a megabyte file hangs)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(10 * time.Second * raceSlowdown)
 	mustRead := func(r io.Reader, n int) []byte {
 		t.Helper()
 		if err := clientConn.SetReadDeadline(deadline); err != nil {
@@ -160,7 +161,7 @@ func runDupChainTransfer(t *testing.T, src, blocks []byte, options ...string) ([
 		if err != nil && !hungUp(err) {
 			t.Errorf("server: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second * raceSlowdown):
 		t.Fatal("server goroutine did not exit after the client closed")
 	}
 	return rebuilt, fileSum, seed, matchBytes, litBytes

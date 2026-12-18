@@ -18,7 +18,10 @@ func requestFixture(t *testing.T) string {
 	t.Helper()
 	src := t.TempDir()
 	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	// three directories with names of 175 bytes, so that the names beneath them are past what a list entry can share with the one before it
+	longNames := strings.Join([]string{"names", strings.Repeat("d", 175), strings.Repeat("e", 175), strings.Repeat("f", 175), "leaf"}, "/")
 	writeFiles(t, src, map[string][]byte{
+		longNames:           []byte("deep\n"),
 		"hello.txt":         []byte("hello\n"),
 		"with space":        []byte("spaced\n"),
 		"sub/inner.txt":     []byte("inner\n"),
@@ -165,16 +168,21 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 		{name: "nested directory", options: []string{"-a"}, paths: []string{"sub/deep"}},
 		{name: "file", options: []string{"-a"}, paths: []string{"hello.txt"}},
 		{name: "nested file", options: []string{"-a"}, paths: []string{"sub/deep/leaf.txt"}},
+		{name: "long directory names", options: []string{"-a"}, paths: []string{"names/"}},
 		{name: "several sources", options: []string{"-a"}, paths: []string{"hello.txt", "sub", "sue/other"}, cannot: old},
 		{name: "overlapping sources", options: []string{"-a"}, paths: []string{"sub/", "sub/inner.txt"}, cannot: old},
 		{name: "wildcard", options: []string{"-a"}, paths: []string{"su*"}},
 		{name: "bare wildcard", options: []string{"-a"}, paths: []string{"*"}},
 		{name: "wildcard within a directory", options: []string{"-a"}, paths: []string{"sub/*.txt"}},
+		{name: "wildcard with a negated class", options: []string{"-a"}, paths: []string{"[!s]*"}},
+		{name: "wildcard with a POSIX class", options: []string{"-a"}, paths: []string{"[[:lower:]]u?"}},
 		{name: "wildcard matching nothing", options: []string{"-a"}, paths: []string{"zz*"}, exit: 23},
 		{name: "name with a space", options: []string{"-a"}, paths: []string{"with space"}},
 		{name: "protected arguments", options: []string{"-a", "-s"}, paths: []string{"with space"}, since: 30, cannot: []string{"rsync_3.0.0" /* segfaults */}},
 		{name: "missing path", options: []string{"-a"}, paths: []string{"nope"}, exit: 23},
 		{name: "missing among present", options: []string{"-a"}, paths: []string{"nope", "hello.txt"}, exit: 23},
+		// quoted in the complaint, the name is longer than a client reads, and a daemon cuts the message short; rsync 2.6.0 hangs on an argument this long even against the real daemon
+		{name: "missing path with a very long name", options: []string{"-a"}, paths: []string{strings.Repeat("\x01", 1500)}, exit: 23, cannot: old},
 		{name: "path through a link", options: []string{"-a"}, paths: []string{"dirlink/inner.txt"}},
 		{name: "link to a directory", options: []string{"-a"}, paths: []string{"dirlink"}},
 		{name: "contents through a link", options: []string{"-a"}, paths: []string{"dirlink/"}},

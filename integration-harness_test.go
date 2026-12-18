@@ -30,9 +30,11 @@ const (
 	// serveDirEnv switches the test binary into one-connection daemon mode, serving the named directory
 	serveDirEnv      = "RSYNCFS_TEST_SERVE_DIR"
 	servePasswordEnv = "RSYNCFS_TEST_SERVE_PASSWORD"
-	serveFailEnv     = "RSYNCFS_TEST_SERVE_FAIL"   // a file which the server fails to read to the end
-	serveDigestEnv   = "RSYNCFS_TEST_SERVE_DIGEST" // the auth digest the server insists on
-	serveOfferEnv    = "RSYNCFS_TEST_SERVE_OFFER"  // the one auth digest the server offers
+	serveFailEnv     = "RSYNCFS_TEST_SERVE_FAIL"     // a file which the server fails to read to the end
+	serveDigestEnv   = "RSYNCFS_TEST_SERVE_DIGEST"   // the auth digest the server insists on
+	serveVanishEnv   = "RSYNCFS_TEST_SERVE_VANISH"   // a file which is listed but gone by the time it is opened
+	serveBlockEnv    = "RSYNCFS_TEST_SERVE_MAXBLOCK" // the longest block length the server takes
+	serveOfferEnv    = "RSYNCFS_TEST_SERVE_OFFER"    // the one auth digest the server offers
 	// bridgeDaemonEnv and bridgeConfigEnv switch the test binary into a bridge to a real daemon
 	bridgeDaemonEnv = "RSYNCFS_TEST_BRIDGE_DAEMON"
 	bridgeConfigEnv = "RSYNCFS_TEST_BRIDGE_CONFIG"
@@ -85,6 +87,9 @@ func serveOne(conn io.ReadWriter, dir, password string) error {
 	if name := os.Getenv(serveFailEnv); name != "" {
 		mod.FS = failingFS{FS: mod.FS, name: name}
 	}
+	if name := os.Getenv(serveVanishEnv); name != "" {
+		mod.FS = vanishingFS{FS: mod.FS, name: name}
+	}
 	if password != "" {
 		mod.AuthCallback = testAuthCallback(password)
 		if want := os.Getenv(serveDigestEnv); want != "" {
@@ -102,6 +107,11 @@ func serveOne(conn io.ReadWriter, dir, password string) error {
 	}
 	if offer := os.Getenv(serveOfferEnv); offer != "" {
 		s.Greeting.Digests = []string{offer}
+	}
+	if limit := os.Getenv(serveBlockEnv); limit != "" {
+		if s.MaxBlockLength, err = strconv.Atoi(limit); err != nil {
+			return err
+		}
 	}
 	return s.HandleConnection(conn)
 }

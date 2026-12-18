@@ -91,7 +91,7 @@ func expandWildcards(fsys fs.FS, pattern string) []string {
 				continue
 			}
 			for _, e := range entries {
-				if ok, err := path.Match(component, e.Name()); err == nil && ok {
+				if wildmatch(component, e.Name()) {
 					next = append(next, path.Join(dir, e.Name()))
 				}
 			}

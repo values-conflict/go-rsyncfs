@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-msg-info-assert_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test proto-msg-info-assert_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a remotely-reachable abort in rwrite() (log.c).  A daemon receiver child that receives a MSG_INFO/MSG_ERROR frame from the wire called rwrite() with is_utf8 = !am_generator = 1, and the send_msgs_to_gen branch used to assert(!is_utf8) -- so a peer that sent such a message to the receiver triggered a SIGABRT of the per-connection child.  Legitimate senders never put these tags on the wire.  The fix drops the assert: the message is forwarded to the sibling, logged, and the data stream simply continues -- control frames interleaved with data are not protocol violations.
 //

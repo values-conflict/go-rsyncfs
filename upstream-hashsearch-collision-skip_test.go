@@ -1,8 +1,9 @@
 package rsyncfs
 
-// Port of the upstream testsuite test hashsearch-collision-skip_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test hashsearch-collision-skip_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
-// What the upstream test catches: hash_search() (match.c) spent O(chain length) work at every file offset whenever a rolling checksum collided with many basis blocks -- trivially many for a malicious generator, and naturally many in disk/VM images with long runs of identical blocks.  A 40000-block basis sharing one weak checksum took ~18.4s to sync 60KB before the 3.5.2 bounds, and the cost grows with the square of the file size (issue #217, CVE-2026-119741).  Upstream now caps the per-offset chain scan (MAX_CHAIN_LEN) and skips the rest of the window after consecutive weak collisions, keeping collision runs O(file size / block length) without losing any match at the skip boundaries.
+// What the upstream test catches: hash_search() (match.c) spent O(chain length) work at every file offset whenever a rolling checksum collided with many basis blocks -- trivially many for a malicious generator, and naturally many in disk/VM images with long runs of identical blocks.  A 40000-block basis sharing one weak checksum took ~18.4s to sync 60KB before the 3.5.2 bounds, and the cost grows with the square of the file size (https://github.com/RsyncProject/rsync/issues/217, CVE-2026-119741).  Upstream now caps the per-offset chain scan (MAX_CHAIN_LEN) and skips the rest of the window after consecutive weak collisions, keeping collision runs O(file size / block length) without losing any match at the skip boundaries.
 //
 // Our implementation: the Server's hashSearch (server-match.go) is the ported hash_search, and the port carries both bounds.  The attack shape is kept: a hand-written proto-27 generator offers 40000 basis blocks that all share the source's weak checksum -- a (+1,-2,+1) byte perturbation preserves the rolling sum while changing the strong digest -- and no block strong-matches the source, so every offset weak-collides against the full 40000-entry chain.
 //
@@ -65,7 +66,7 @@ func runHashsearchCollisionTransfer(t *testing.T, src []byte, matchBasis bool, c
 	done := serve(t, s, serverConn, clientConn)
 
 	// a stalled matcher means a stalled stream: the read deadline is the watchdog (the pre-bounds transfer takes minutes on this basis)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(10 * time.Second * raceSlowdown)
 	mustRead := func(r io.Reader, n int) []byte {
 		t.Helper()
 		if err := clientConn.SetReadDeadline(deadline); err != nil {
@@ -183,7 +184,7 @@ func runHashsearchCollisionTransfer(t *testing.T, src []byte, matchBasis bool, c
 		if err != nil && !hungUp(err) {
 			t.Errorf("server: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second * raceSlowdown):
 		t.Fatal("server goroutine did not exit after the client closed")
 	}
 	return rebuilt, fileSum, seed, matchCount

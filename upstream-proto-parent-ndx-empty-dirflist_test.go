@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-parent-ndx-empty-dirflist_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test proto-parent-ndx-empty-dirflist_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: under inc_recurse, the first file list's parent_ndx defaults to the dir_flist slot 0, and recv_file_list() trusted the peer's "." entry to be the transfer root.  A "." entry with a NON-directory mode never lands in dir_flist, so the slot stays uninitialised and the parent_ndx consumers (generate_files, recv_files, touch_up_dirs) dereference it -- a wild-pointer read on freshly realloc()'d heap.  The fix (upstream flist.c) refuses the entry outright in recv_file_entry: "rejecting non-directory transfer-root entry" (RERR_PROTOCOL).  Three layers stop the bug in wire order; this test gates the attack shape, i.e. that first-layer refusal.
 //

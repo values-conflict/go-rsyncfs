@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test aligned_overflow_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test aligned_overflow_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: with --inplace, hash_search() (match.c) walks an "aligned block" index along behind the file offset so that it can prefer the basis block already sitting at that spot.  The index advanced once per block length without regard to how many blocks the basis had, so a source past 2 GiB against a tiny block length overflowed the signed 32-bit counter.  The fix bounds the index by the block count.
 //

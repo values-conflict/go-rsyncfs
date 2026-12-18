@@ -20,6 +20,11 @@ func TestResolveStaysInside(t *testing.T) {
 		"up":       link(".."),
 		"sneaky":   link("dir/../../elsewhere"),
 		"loop":     link("loop"),
+		// links which climb as far as the directories above them allow: to a sibling, to the root, and one past it
+		"x/sib/file":  {Data: []byte("x")},
+		"x/y/z/climb": link("../../sib/file"),
+		"x/y/z/root":  link("../../.."),
+		"x/y/z/past":  link("../../../.."),
 	}
 	for name, want := range map[string]string{
 		"dir/file":    "dir/file",
@@ -29,6 +34,8 @@ func TestResolveStaysInside(t *testing.T) {
 		".":           ".",
 		"dir/back":    "dir/file",
 		"in/back/../": "",
+		"x/y/z/climb": "x/sib/file",
+		"x/y/z/root":  ".",
 	} {
 		got, _, err := resolve(fsys, name, true)
 		if want == "" {
@@ -41,7 +48,7 @@ func TestResolveStaysInside(t *testing.T) {
 			t.Errorf("resolve(%q) = %q, %v; want %q", name, got, err, want)
 		}
 	}
-	for _, name := range []string{"absolute", "absolute/passwd", "up", "up/x", "sneaky", "loop", "loop/x"} {
+	for _, name := range []string{"absolute", "absolute/passwd", "up", "up/x", "sneaky", "loop", "loop/x", "x/y/z/past", "x/y/z/past/etc"} {
 		if got, _, err := resolve(fsys, name, true); err == nil {
 			t.Errorf("resolve(%q) = %q, want a refusal", name, got)
 		}

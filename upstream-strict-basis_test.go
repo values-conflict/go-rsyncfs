@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test strict-basis_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Skipped port: upstream testsuite test strict-basis_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // The upstream test: a malicious daemon (acting as the sender) answers a pulling receiver's request with forged basis-type tokens naming a partial-dir basis, along with a whole-file checksum which does not match, and so gets the destination file rewritten in place although verification fails.
 //

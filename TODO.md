@@ -9,3 +9,6 @@
 
 - `os.Root` cannot serve names below a directory which can be searched but not read, since Go opens each parent for reading rather than with `O_PATH` (https://go.dev/issue/81605, with a change open to fix it in https://go.dev/cl/838745)
   - once a Go release fixes it, drop the notes about it from `api-design.md` and `ServerModule.FS`, and raise the Go version in `go.mod`
+
+- the limits on what a daemon may make a `Client` hold (512MB of file list, and a file's data at twice its listed size and a megabyte) are constants, and a caller with a reason to want more or less has no way to say so
+  - a field on `Client` would do, if one is ever wanted

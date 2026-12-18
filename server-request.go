@@ -92,7 +92,7 @@ func (r *request) parseLong(arg, name, value string) {
 		r.checksumSeed = int32(seed)
 	case "--delete", "--delete-before", "--delete-during", "--delete-delay", "--delete-after", "--delete-excluded", "--force", "--max-delete":
 		// deletion happens at the receiver; old clients mention it anyway
-	case "--list-only", "--timeout", "--bwlimit", "--backup-dir", "--suffix", "--max-alloc", "--safe-links", "--use-qsort", "--info", "--debug", "--msgs2stderr", "--no-msgs2stderr", "--log-format", "--stats", "--no-W":
+	case "--list-only", "--partial", "--timeout", "--bwlimit", "--backup-dir", "--suffix", "--max-alloc", "--safe-links", "--use-qsort", "--info", "--debug", "--msgs2stderr", "--no-msgs2stderr", "--log-format", "--stats", "--no-W":
 		// these concern the client's own side, output, or pacing, and change nothing on the wire
 	case "--checksum-choice":
 		r.checksumChoice = true

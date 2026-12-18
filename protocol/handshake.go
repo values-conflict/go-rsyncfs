@@ -28,6 +28,9 @@ const maxLineLength = 4096 + 1024
 
 var errLineTooLong = errors.New("line too long")
 
+// maxHandshakeLines bounds how many lines a peer may send before the one which is its answer: a message of the day, and the lines of a module listing which are not modules.  Each is bounded by maxLineLength, and none is kept, so this only ends a daemon which would otherwise keep a client reading for good.
+const maxHandshakeLines = 64 * 1024
+
 // readLine reads from r until a newline character is encountered.
 // The returned string does not include the trailing newline.
 func readLine(r io.Reader) (string, error) {
@@ -93,7 +96,7 @@ func WriteModuleList(w io.Writer, modules []ModuleInfo, version int) error {
 //
 // Lines that are none of the above are MOTD (or module-listing) lines the daemon may interleave before the answer; the upstream client reads and drops them (start_inband_exchange's response loop), so this skips them and keeps reading.
 func ReadAuthChallenge(r io.Reader) (string, error) {
-	for {
+	for range maxHandshakeLines {
 		line, err := readLine(r)
 		if err != nil {
 			return "", err
@@ -120,6 +123,7 @@ func ReadAuthChallenge(r io.Reader) (string, error) {
 
 		// MOTD line: skip and read the next response
 	}
+	return "", errors.New("too many lines before the server's answer")
 }
 
 // WriteAuthChallenge writes an AUTHREQD line carrying challenge verbatim; see [NewAuthChallenge].

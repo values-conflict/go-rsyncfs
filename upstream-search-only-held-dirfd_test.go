@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test search-only-held-dirfd_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test search-only-held-dirfd_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: the confined path resolver, which holds a descriptor for each directory on the way to a file, opened them for reading, so that reaching a known file beneath a searchable but unreadable directory failed where plain path lookup succeeds.
 //

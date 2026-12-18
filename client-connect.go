@@ -14,6 +14,9 @@ import (
 // clientInfo is the subprotocol feature string the client advertises in the -e option for proto >= 30 (upstream maybe_add_e_option in options.c).  It mirrors the upstream client minus the features this client does not implement: 'i' (incremental file list), 'L' (symlink time-setting), 's' (symlink iconv), 'I' (inplace partial dir), and 'u' (id-0 name map).
 const clientInfo = ".fxCv"
 
+// maxAuthRounds is how many challenges a daemon may send before it has to say whether the module is ours.
+const maxAuthRounds = 3
+
 // query says what one connection asks the daemon to list.
 type query struct {
 	path     string // within the module, "." for its root
@@ -98,6 +101,8 @@ type session struct {
 	byRules bool
 	// listed is the number of entries in the file list as the daemon sent it
 	listed int
+	// maxList is the memory one file list may take, or zero for [maxListMemory]
+	maxList int64
 	// fileNdx is the file list index of the entry whose data may be requested
 	fileNdx int32
 
@@ -158,7 +163,7 @@ func (c *Client) handshake(s *session, q query) error {
 		return fmt.Errorf("send module request: %w", err)
 	}
 	// the server answers the module line with a challenge (AUTHREQD), OK, or @ERROR, and the upstream client loops on the response
-	for {
+	for rounds := 0; ; rounds++ {
 		challenge, err := protocol.ReadAuthChallenge(s.conn)
 		if err != nil {
 			if strings.HasPrefix(err.Error(), "Unknown module") {
@@ -168,6 +173,10 @@ func (c *Client) handshake(s *session, q query) error {
 		}
 		if challenge == "" { // @RSYNCD: OK
 			break
+		}
+		// a daemon asks once, and answers a wrong response with an error: one which keeps asking is only collecting what the password hashes to for challenges of its choosing
+		if rounds >= maxAuthRounds {
+			return errors.New("server asked for authentication repeatedly")
 		}
 		if c.AuthUser == "" || c.AuthResponse == nil {
 			return fmt.Errorf("server requires authentication but AuthUser/AuthResponse are not set: %w", fs.ErrPermission)

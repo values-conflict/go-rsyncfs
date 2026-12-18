@@ -184,6 +184,28 @@ func TestFileWindowStaysSmall(t *testing.T) {
 	}
 }
 
+// TestFileWindowStaysSmallWithLongBlocks checks the window of a client whose blocks are longer than the least read-ahead, as those of protocols before 30 can be up to 512MB: what is held follows from the block length it claims, in a fixed proportion (a block, the unsent data behind it, and the read-ahead, so three block lengths and a chunk).
+func TestFileWindowStaysSmallWithLongBlocks(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	src := make([]byte, 20<<20)
+	for i := range src {
+		src[i] = byte(rng.Uint32())
+	}
+	const blockLength = 2 << 20
+	for name, basis := range map[string][]byte{
+		"nothing to match with": nil,
+		"nothing matches":       make([]byte, 8*blockLength),
+	} {
+		sh, sums := basisSums(basis, blockLength)
+		w := windowOn(t, src, sh.BLength)
+		deltaOf(t, w, sh, sums, false)
+		// the buffer grows by a quarter at a time, and its capacity is the most it ever held
+		if limit := 4*blockLength + 2*(minReadAhead+deltaChunkSize); cap(w.buf) > limit {
+			t.Errorf("%s: the window grew to %d bytes, want at most %d", name, cap(w.buf), limit)
+		}
+	}
+}
+
 // meteredFS counts the bytes read from the files of a filesystem.
 type meteredFS struct {
 	fs.FS

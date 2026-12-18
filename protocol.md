@@ -773,7 +773,7 @@ Server → Client: 0x9F 0x3A 0x01 0x00  (checksum_seed as int32 LE, example valu
 ```
 xflags  : varint (when CF_VARINT_FLIST_FLAGS) or byte/shortint
 [name prefix_len] : uint8 (if XMIT_SAME_NAME)
-name_suffix_len   : uint8 (or varint if XMIT_LONG_NAME)
+name_suffix_len   : uint8 (or varint30 if XMIT_LONG_NAME: int32 LE below proto 30, varint from there)
 name_suffix       : raw[name_suffix_len]
 [hlink_ndx]       : varint (if XMIT_HLINKED, !XMIT_HLINK_FIRST, proto ≥ 30; see "Hard link groups" below)
 [file_size]       : varlong30(3) (proto ≥ 30) or longint (older)
@@ -1392,7 +1392,7 @@ The xmit flags word is the first field of every file entry.  A zero word signals
 2. If `(xflags & 0xFF00) || xflags == 0`: set `XMIT_EXTENDED_FLAGS` bit, `write_shortint(xflags)` (2 bytes LE) (`.upstream/flist.c:878-880`, `if ((xflags & 0xFF00) || !xflags) { ... write_shortint(f, xflags);`).
 3. Otherwise: `write_byte(xflags)` (`.upstream/flist.c:671-882`, `} else ... write_byte(f, xflags);`).
 
-**Protocol < 28:** If no flags set: add harmless flag (`XMIT_LONG_NAME` for dirs, `XMIT_TOP_DIR` for files).  Then `write_byte(xflags)` (`.upstream/flist.c:671-882`, `} else { ... write_byte(f, xflags);`).
+**Protocol < 28:** If no flags set: add harmless flag (`XMIT_LONG_NAME` for dirs, `XMIT_TOP_DIR` for files).  Then `write_byte(xflags)` (`.upstream/flist.c:671-882`, `} else { ... write_byte(f, xflags);`).  The harmless flag is a real one as far as the rest of the entry goes: the name's length is written under the same flags, so a directory given `XMIT_LONG_NAME` this way has a length of four bytes (an int32, below protocol 30) in place of one (`.upstream/flist.c:890-891`, `if (xflags & XMIT_LONG_NAME) ... write_varint30(f, l2);`).
 
 **End-of-list (byte path):** a single zero byte (`.upstream/flist.c:2644`, `write_byte(f, 0);`), or -- when the sender had an I/O error and the peer supports safe incremental flists -- `write_shortint(XMIT_EXTENDED_FLAGS|XMIT_IO_ERROR_ENDLIST)` followed by a varint io_error value (`.upstream/flist.c:2641-2642`, `write_shortint(f, XMIT_EXTENDED_FLAGS|XMIT_IO_ERROR_ENDLIST); ... write_varint(f, io_error);`, read at `.upstream/flist.c:3214-3220`, `if (flags == (XMIT_EXTENDED_FLAGS|XMIT_IO_ERROR_ENDLIST)) { ... err = read_varint(f);`).
 
@@ -1432,7 +1432,7 @@ Source: `.upstream/flist.c:704-774`, `static void send_file_entry(int f, const c
 
 ```
 1. [if XMIT_SAME_NAME] prefix_length : uint8
-2. name_suffix_length : uint8 (or varint if XMIT_LONG_NAME)
+2. name_suffix_length : uint8 (or varint30 if XMIT_LONG_NAME: int32 LE below proto 30, varint from there)
 3. name_suffix : raw[name_suffix_length]
 4. [if XMIT_HLINKED, !XMIT_HLINK_FIRST, proto ≥ 30] hlink_ndx : varint
 5. file_size : varlong30(3) (proto ≥ 30) or longint (older)

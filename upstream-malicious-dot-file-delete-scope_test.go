@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test malicious-dot-file-delete-scope_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Skipped port: upstream testsuite test malicious-dot-file-delete-scope_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // The upstream test: the same delete-scope attack as malicious-dot-dir-delete-scope, but with the synthetic "." entry encoded as a file rather than a directory.  The defense is identical in spirit: the receiver's --delete scoping must not let a synthetic "." entry enlarge the delete set.
 //

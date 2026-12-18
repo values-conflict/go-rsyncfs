@@ -1,8 +1,10 @@
 package rsyncfs
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"strings"
 	"unicode"
 
@@ -28,6 +30,20 @@ type Server struct {
 	// newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
 	// than a `*ln` variant, which would add a second newline.
 	LogSink func(code uint8, text string)
+
+	// MaxBlockLength is the longest block length which a client may ask the Server to match its files against.  A client says it for itself, in the sum head of each file it has a copy of: protocols from 30 on do not allow more than 128KB, but older ones allow 512MB, and a transfer takes memory of about three times the length (never more than the file), however little the client sent to ask for it.  A request for a longer block is refused by name.  Zero, or less, means [DefaultMaxBlockLength].
+	MaxBlockLength int
+}
+
+// DefaultMaxBlockLength is the longest block length which a [Server] takes from a client unless its MaxBlockLength says otherwise: 16MB.  That is far past what a client picks for itself, which is the square root of the size of the file (so less than this for any file below 256TB), and past what any protocol from 30 on can say, so only a client of an older protocol which was asked for blocks of this size (with --block-size) is refused.
+const DefaultMaxBlockLength = 1 << 24
+
+// maxBlockLength is the block length which the Server takes, as the wire holds it.
+func (s *Server) maxBlockLength() int32 {
+	if s.MaxBlockLength <= 0 {
+		return DefaultMaxBlockLength
+	}
+	return int32(min(s.MaxBlockLength, math.MaxInt32))
 }
 
 // ServerModule wraps a backing filesystem with rsync module configuration.
@@ -53,12 +69,19 @@ type ServerModule struct {
 	AuthCallback func(username, digest, challenge string) ([]byte, error)
 }
 
-// NewServer creates a new rsync daemon server with the provided modules, which are listed to clients in the order given.  Returns an error for a module without a filesystem, with a duplicate name, or with a name which cannot appear on the wire.
+// NewServer creates a new rsync daemon server with the provided modules, which are listed to clients in the order given.  Returns an error for a module which is nil, has no filesystem, has a duplicate name, or has a name or comment which cannot appear on the wire.
 func NewServer(mods ...*ServerModule) (*Server, error) {
 	s := &Server{}
 	for _, m := range mods {
+		if m == nil {
+			return nil, errors.New("nil module")
+		}
 		if !validModuleName(m.Name) {
 			return nil, fmt.Errorf("invalid module name %q", m.Name)
+		}
+		// a comment ends the line of the listing which holds it, so one which holds a line break would add lines of its own to what clients read
+		if strings.ContainsAny(m.Comment, "\r\n\x00") {
+			return nil, fmt.Errorf("module %q has a comment with a line break or NUL", m.Name)
 		}
 		if m.FS == nil {
 			return nil, fmt.Errorf("module %q has no filesystem", m.Name)

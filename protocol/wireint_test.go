@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"math"
 	"testing"
@@ -546,5 +547,30 @@ func TestNdxStateZeroValue(t *testing.T) {
 		if got, err := r.ReadNdx(&buf); err != nil || got != want {
 			t.Errorf("ReadNdx = %d, %v; want %d", got, err, want)
 		}
+	}
+}
+
+// TestNdxState_ReadNdxOverflow checks that a delta which takes an index past what an int32 holds is refused for what it is, not as a truncated stream.
+func TestNdxState_ReadNdxOverflow(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		prefix []byte // sent in front of each index to say it is negative
+	}{
+		{"positive", nil},
+		{"negative", []byte{0xFF}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var s NdxState
+			largest := append(bytes.Clone(tt.prefix), 0xFE, 0xFF, 0xFF, 0xFF, 0xFF)
+			if got, err := s.ReadNdx(bytes.NewReader(largest)); err != nil || got != 1<<31-1 && got != -(1<<31-1) {
+				t.Fatalf("ReadNdx of the largest index = %d, %v", got, err)
+			}
+			// a step of one from the largest
+			_, err := s.ReadNdx(bytes.NewReader(append(bytes.Clone(tt.prefix), 0x01)))
+			if !errors.Is(err, errNdxOverflow) || errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("ReadNdx past the largest index error = %v, want errNdxOverflow", err)
+			}
+		})
 	}
 }

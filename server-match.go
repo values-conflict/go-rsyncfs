@@ -11,8 +11,8 @@ import (
 // blockSum is one client-supplied block checksum pair from a sum struct.
 // len is blength except for the final partial block, which uses remainder.
 type blockSum struct {
+	sum2 []byte // first, so that the struct has no padding: there can be millions
 	sum1 uint32
-	sum2 []byte
 	len  int32
 }
 
@@ -26,6 +26,9 @@ const (
 
 	// deltaChunkSize is the max literal data per wire token (upstream CHUNK_SIZE, 32KB)
 	deltaChunkSize = 32 * 1024
+
+	// sumSlabSize is how much memory is taken at a time for the strong sums of a client's blocks
+	sumSlabSize = 64 * 1024
 )
 
 // receiveSums reads the generator's sum head and, when count > 0, the per-block checksums (upstream receive_sums).  The head's field values are already validated by protocol.ReadSumHead's read_sum_head guards.  resend reports whether this file has been sent on this connection before.
@@ -33,6 +36,10 @@ func (st *transferState) receiveSums(resend bool) (protocol.SumHead, []blockSum,
 	sh, err := protocol.ReadSumHead(st.in, st.ver)
 	if err != nil {
 		return protocol.SumHead{}, nil, fmt.Errorf("read sum head: %w", err)
+	}
+	// the window which the file is read through takes memory in proportion to this, so it is for the caller of the Server to say how much a client may ask for, and a client which asks for more is told so
+	if sh.BLength > st.maxBlock {
+		return protocol.SumHead{}, nil, st.refuse(fmt.Sprintf("block length %d is longer than this server takes (%d)", sh.BLength, st.maxBlock))
 	}
 	if sh.Count > maxSumBlocks {
 		return protocol.SumHead{}, nil, fmt.Errorf("invalid checksum count %d (limit %d)", sh.Count, maxSumBlocks)
@@ -44,14 +51,19 @@ func (st *transferState) receiveSums(resend bool) (protocol.SumHead, []blockSum,
 			s2len = fullSumLength
 		}
 	}
-	// the table grows as blocks actually arrive, so the claimed count never sizes an allocation
+	// the table grows as blocks actually arrive, so the claimed count never sizes an allocation, and the strong sums are cut from slabs rather than allocated one by one
 	var sums []blockSum
+	slab := []byte{}
 	for i := range sh.Count {
 		s1, err := protocol.ReadInt32(st.in)
 		if err != nil {
 			return protocol.SumHead{}, nil, fmt.Errorf("read block sum1 %d: %w", i, err)
 		}
-		s2 := make([]byte, s2len)
+		if len(slab) < int(s2len) {
+			slab = make([]byte, max(sumSlabSize, int(s2len)))
+		}
+		s2 := slab[:s2len:s2len]
+		slab = slab[s2len:]
 		if _, err := io.ReadFull(st.in, s2); err != nil {
 			return protocol.SumHead{}, nil, fmt.Errorf("read block sum2 %d: %w", i, err)
 		}
@@ -86,7 +98,7 @@ func (st *transferState) matchSums(src *fileWindow, sh protocol.SumHead, sums []
 	return err
 }
 
-// maxChainLen caps the candidates in one weak-checksum chain that are compared at a single offset (upstream MAX_CHAIN_LEN in match.c): a weak checksum that collides on thousands of basis blocks -- common in disk/VM images, and trivial for a malicious peer to craft -- must not turn the search into an O(file size x chain length) scan.  Candidates past the cap are skipped and their data goes out literal, so the result is always correct; only the transfer size is (slightly) affected (issue #217 / CVE-2026-119741).
+// maxChainLen caps the candidates in one weak-checksum chain that are compared at a single offset (upstream MAX_CHAIN_LEN in match.c): a weak checksum that collides on thousands of basis blocks -- common in disk/VM images, and trivial for a malicious peer to craft -- must not turn the search into an O(file size x chain length) scan.  Candidates past the cap are skipped and their data goes out literal, so the result is always correct; only the transfer size is (slightly) affected (https://github.com/RsyncProject/rsync/issues/217 / CVE-2026-119741).
 const maxChainLen = 1024
 
 // rolling is the two halves of the rolling checksum over a window which slides along the data (upstream's s1 and s2 in hash_search).  Both halves are only meaningful modulo 2^16, and the window's bytes are signed (see [protocol.Checksum1]).
@@ -200,7 +212,7 @@ func (b *blockSearch) find(w *window) (found, candidates int) {
 			prev, i = i, int(b.chain[i])
 			continue
 		}
-		// a duplicate of the strong digest that just failed: unlink it from the chain so it cannot burn the per-offset budget again at later offsets (upstream last_false_sum2 unlink, issue #1115); a pinned block is only given up in favor of another pinned one
+		// a duplicate of the strong digest that just failed: unlink it from the chain so it cannot burn the per-offset budget again at later offsets (upstream last_false_sum2 unlink, https://github.com/RsyncProject/rsync/issues/1115); a pinned block is only given up in favor of another pinned one
 		if lastFalse != nil && (!b.isPinned(i) || lastFalsePinned) && bytes.Equal(s.sum2, lastFalse) {
 			i = b.unlink(entry, prev, i)
 			continue

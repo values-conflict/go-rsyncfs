@@ -24,6 +24,8 @@ Run `goimports` (not just `gofmt`) to keep imports sorted and grouped:
 2. Third-party modules
 3. Internal packages (same module)
 
+Give it the module's path (`goimports -local github.com/values-conflict/go-rsyncfs`) so that it keeps the last group apart.  This is the order the tool makes, and so it is the one used here, whatever tianonfmt's `go.md` says of putting the module's own packages first.
+
 ### Naming
 
 - **Packages**: lowercase, single word when possible (`store`, `httputil`, `auth`).  Avoid `util`, `common`, `helpers`, `misc` -- these are symptom packages that collect things with no real relationship.

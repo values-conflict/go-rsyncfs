@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-hlink-flag-oob_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test proto-hlink-flag-oob_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a heap out-of-bounds WRITE in recv_file_entry() (flist.c) -- a malicious sender that sets XMIT_HLINKED on a file even though the receiver was not invoked with -H.  recv_file_entry() reserved the hard-link extra slots only under preserve_hard_links, but used to set FLAG_HLINKED straight from the peer's xflags; HLINK_BUMP() then offset F_SUM() past the start of the allocation and the checksum read wrote attacker-controlled bytes below it.  The fix gates FLAG_HLINKED on preserve_hard_links.  The ASan redzone oracle is C-specific and does not port; the protocol rule it encodes does: the peer's XMIT_HLINKED flag without hard-link preservation on our side must be *ignored* -- not honored, not fatal -- so the field layout a non-`-H` daemon would emit still parses and the stream stays in sync.
 //

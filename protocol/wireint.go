@@ -9,6 +9,9 @@ import (
 // errIntOverflow is returned for a variable-length integer whose first byte claims more bytes than the type holds (upstream read_varint and read_varlong both abort on this).
 var errIntOverflow = errors.New("overflow in variable-length integer")
 
+// errNdxOverflow is returned for a compressed file list index which a peer's delta takes past what a signed 32-bit integer holds.
+var errNdxOverflow = errors.New("file list index overflows a signed 32-bit integer")
+
 // Lookup table for variable-length integer decoding.
 // Indexed by first_byte / 4, returns the number of extra bytes to read.
 // Source: .upstream/io.c:167
@@ -119,6 +122,22 @@ func ReadVarint(r io.Reader) (int32, error) {
 	}
 
 	return int32(binary.LittleEndian.Uint32(u[:])), nil
+}
+
+// readVarint30 reads an integer which a protocol 30 peer sends as a varint and an older one as a plain int32 (upstream read_varint30).
+func readVarint30(r io.Reader, version int) (int32, error) {
+	if version < 30 {
+		return ReadInt32(r)
+	}
+	return ReadVarint(r)
+}
+
+// writeVarint30 writes an integer the way [readVarint30] reads it (upstream write_varint30).
+func writeVarint30(w io.Writer, version int, x int32) error {
+	if version < 30 {
+		return WriteInt32(w, x)
+	}
+	return WriteVarint(w, x)
 }
 
 // WriteVarlong writes a signed int64 using rsync's variable-length encoding with a minimum byte count.  The minimum is typically 3 or 4.
@@ -349,7 +368,7 @@ func (s *NdxState) readNdxPositive(r io.Reader, firstByte []byte, prev *int32, n
 	}
 
 	if num > uint32(2147483647) {
-		return 0, io.ErrUnexpectedEOF // protocol violation: index overflows signed int32
+		return 0, errNdxOverflow
 	}
 
 	result := int32(num)

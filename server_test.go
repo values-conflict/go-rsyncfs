@@ -108,3 +108,28 @@ func TestServerGreetingDefaults(t *testing.T) {
 		t.Errorf("Greeting.Digests = %v, want nil", s.Greeting.Digests)
 	}
 }
+
+// TestNewServerRefusesWhatBreaksTheListing checks the module settings which would put something other than a module on a line of the "#list" answer, or make no sense to put there at all.
+func TestNewServerRefusesWhatBreaksTheListing(t *testing.T) {
+	t.Parallel()
+	t.Run("nil module", func(t *testing.T) {
+		if _, err := NewServer(&ServerModule{Name: "ok", FS: fstest.MapFS{}}, nil); err == nil {
+			t.Fatal("NewServer accepted a nil module")
+		}
+	})
+	for name, comment := range map[string]string{
+		"newline":         "first line\n@RSYNCD: EXIT\nfake\tmodule",
+		"carriage return": "line\rbreak",
+		"NUL":             "cut\x00short",
+	} {
+		t.Run("comment with a "+name, func(t *testing.T) {
+			if _, err := NewServer(&ServerModule{Name: "m", Comment: comment, FS: fstest.MapFS{}}); err == nil {
+				t.Fatalf("NewServer accepted the comment %q", comment)
+			}
+		})
+	}
+	// what a comment may hold besides words: a tab (the line is cut at its first one) and text which is not ASCII
+	if _, err := NewServer(&ServerModule{Name: "m", Comment: "café\tcomment: 100% \"quoted\"", FS: fstest.MapFS{}}); err != nil {
+		t.Errorf("NewServer refused an ordinary comment: %v", err)
+	}
+}

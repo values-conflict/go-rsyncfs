@@ -16,6 +16,16 @@ import (
 // ErrIncompleteList reports that the daemon hit I/O errors while building a file list, so entries may be missing from it.  [Client.ReadDir] returns it along with the entries which were listed, and a name which cannot be found carries it in addition to [fs.ErrNotExist].
 var ErrIncompleteList = errors.New("incomplete file list: the daemon reported I/O errors")
 
+const (
+	// maxListMemory bounds what one listing may take, which a daemon would otherwise choose by sending entries without end
+	maxListMemory = 512 << 20
+
+	// entryOverhead is what an entry takes besides its name and link target: the [protocol.FlistEntry], and its share of the slices and maps around it
+	entryOverhead = 256
+)
+
+var errListTooLarge = fmt.Errorf("the daemon's file list is larger than %d MiB", maxListMemory>>20)
+
 // list asks the daemon for q, in a connection of its own, and returns the entries having checked that they are what was asked for.  incomplete is non-nil when some entries may be missing.
 func (c *Client) list(q query) (entries []*protocol.FlistEntry, incomplete, err error) {
 	s, entries, incomplete, err := c.ask(q)
@@ -43,6 +53,10 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 	fr.SetPreserveHardlinks(true)
 
 	var unrepresentable []string
+	budget := s.maxList
+	if budget == 0 {
+		budget = maxListMemory
+	}
 	for {
 		e, err := fr.ReadEntry()
 		if err == io.EOF {
@@ -50,6 +64,9 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("read file list: %w", s.mr.WithXferDiags(err))
+		}
+		if budget -= entryOverhead + int64(len(e.Name)+len(e.LinkTarget)); budget < 0 {
+			return nil, nil, errListTooLarge
 		}
 		switch {
 		case s.byRules:

@@ -61,10 +61,14 @@ func wireModeIsSymlink(mode uint32) bool { return mode&0o170000 == 0o120000 }
 // wireModeToFS converts a raw wire mode to an [fs.FileMode].
 func wireModeToFS(mode uint32) fs.FileMode {
 	m := fs.FileMode(mode).Perm()
-	for bit, flag := range map[uint32]fs.FileMode{0o4000: fs.ModeSetuid, 0o2000: fs.ModeSetgid, 0o1000: fs.ModeSticky} {
-		if mode&bit != 0 {
-			m |= flag
-		}
+	if mode&0o4000 != 0 {
+		m |= fs.ModeSetuid
+	}
+	if mode&0o2000 != 0 {
+		m |= fs.ModeSetgid
+	}
+	if mode&0o1000 != 0 {
+		m |= fs.ModeSticky
 	}
 	switch mode & 0o170000 {
 	case 0o040000: // S_IFDIR
@@ -91,8 +95,12 @@ type file struct {
 	delta   *protocol.DeltaReader
 	sum     hash.Hash
 	pending []byte // received but not yet read
+	got     int64  // the bytes received so far
 	err     error  // why nothing more will arrive: io.EOF once the data has been verified
 }
+
+// maxGrowth is how much more than its listed size a file may be sent: one which is being appended to can grow between the listing and the transfer, but a daemon which sends more than twice the size and a megabyte besides is not describing the same file, and a caller who reads until the end of the file (fs.ReadFile does) would otherwise have no limit on what it takes.
+func maxGrowth(size int64) int64 { return size + 1<<20 }
 
 var (
 	_ fs.File        = (*file)(nil)
@@ -102,6 +110,9 @@ var (
 
 // errChecksum reports data which did not survive the journey, or a file which changed while it was being sent.
 var errChecksum = errors.New("checksum mismatch: the data read so far is not to be trusted")
+
+// errExcessData reports a file which the daemon sends far more of than it listed.
+var errExcessData = errors.New("daemon sent far more data than the file has")
 
 // newFile requests the data of the one file listed on s, which it takes over.
 func newFile(s *session, info *fileInfo, path string) (*file, error) {
@@ -144,7 +155,10 @@ func (f *file) receive() {
 		f.verify()
 	case data == nil:
 		f.fail(errors.New("daemon referred to a block of a basis file we do not have"))
+	case f.got+int64(len(data)) > f.info.size+maxGrowth(f.info.size):
+		f.fail(fmt.Errorf("%w (it was listed with %d bytes)", errExcessData, f.info.size))
 	default:
+		f.got += int64(len(data))
 		f.sum.Write(data)
 		f.pending = data // valid until the next token, which is not read before this is consumed
 	}

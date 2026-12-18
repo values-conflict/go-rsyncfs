@@ -18,6 +18,7 @@ rsyncfs/                   -- root package: Client, Server, FS integration
   server.go                -- Server, ServerModule
   server-request.go        -- interpretation of the client's arguments
   server-paths.go          -- requested paths, wildcards, symlink confinement
+  server-wildmatch.go      -- wildmatch, rsync's own wildcard matching
   server-flist.go          -- file list construction and sending
   server-handshake.go      -- HandleConnection(), handshake logic
   server-send.go           -- Daemon sender: file list, selector loop
@@ -81,6 +82,10 @@ const (
     MsgDeleted     uint8 = 101 // file deleted; payload: filename text
     MsgNoSend      uint8 = 102 // failed to open file; payload: int32 LE ndx
 )
+
+// MaxControlPayload is one more than the longest payload which a Reader takes from a control message (anything but MSG_DATA): upstream reads each into a buffer of BIGPATHBUFLEN bytes and ends the connection for one which does not fit.
+// A Writer puts no such limit on what it sends, so a sender which means to keep a real peer from aborting has to keep to it itself.
+const MaxControlPayload = 4096 + 1024
 ```
 
 ### Writer
@@ -95,6 +100,7 @@ The buffer is bounded by a configurable size (default 32KB matching upstream's I
 // Control messages use SendMsg().
 type Writer struct{}
 
+// NewWriter returns a Writer which frames what it is given for w.  A failure to write to w is final: a frame which went out in part leaves the stream with no place for another to start, so every call after it returns the same error.
 func NewWriter(w io.Writer) *Writer
 
 // Write accumulates raw bytes for batching into MSG_DATA frames.
@@ -117,7 +123,7 @@ func (w *Writer) SetBufferSize(size int)
 
 ### Reader
 
-Transparently unwraps MSG_DATA frames via `Read()`.  Control frames a peer may send at any moment are absorbed the way upstream absorbs them: log-level frames go to the Reader's `LogSink`, `MSG_ERROR_XFER` frames are accumulated (bounded) and attached to the error when the stream fails, `MSG_IO_ERROR` bits are collected, and `MSG_NOOP` and `MSG_IO_TIMEOUT` are ignored (deadlines are the transport owner's business).
+Transparently unwraps MSG_DATA frames via `Read()`.  Control frames a peer may send at any moment are absorbed the way upstream absorbs them: log-level frames go to the Reader's `LogSink`, `MSG_ERROR_XFER` frames are accumulated (bounded) and attached to the error when the stream fails, `MSG_IO_ERROR` bits are collected, and `MSG_NOOP` and `MSG_IO_TIMEOUT` are ignored (deadlines are the transport owner's business).  A control message of `MaxControlPayload` bytes or more is a protocol error, refused before any of it is read, as upstream ends the connection for one.
 
 ```go
 // Reader reads multiplexed frames from an io.Reader.
@@ -173,7 +179,8 @@ func (r *Reader) XferDiagnostics() []string
 // WithXferDiags wraps err with the accumulated MSG_ERROR_XFER diagnostics (passing err through unchanged when none have accumulated).
 func (r *Reader) WithXferDiags(err error) error
 
-// ErrPayloadTooLarge is returned by Writer when a single SendMsg payload would not fit in the header's 24-bit length field (max ~16MB per frame).
+// ErrPayloadTooLarge is returned by Writer when a single SendMsg payload would not fit in the header's 24-bit length field (max ~16MB per frame), and is wrapped by the error of a Reader which meets a control message of MaxControlPayload bytes or more ("multiplexing overflow"), which it refuses before reading any of it.
+// Neither end allocates what a frame header claims: a long payload is read in steps, so what is held follows what has arrived.
 var ErrPayloadTooLarge error
 ```
 
@@ -288,11 +295,11 @@ const (
     CompatVarintFlistFlags  = 1 << 7 // 'v' -- varint xmit flags
     CompatId0Names          = 1 << 8 // 'u' -- send id0 names
 )
+```
 
 ### IO error constants
 
-Bitmask values carried in `MSG_IO_ERROR`.  Peer-supplied values must be
-masked with `IOERRValidMask` before use (rsync 3.5.0+).
+Bitmask values carried in `MSG_IO_ERROR`.  Peer-supplied values must be masked with `IOERRValidMask` before use (rsync 3.5.0+).
 
 ```go
 const (
@@ -700,15 +707,28 @@ type Server struct {
     // newline-terminated), so log it with `log.Print` or `fmt.Fprint` rather
     // than a `*ln` variant.
     LogSink func(code uint8, text string)
+
+    // MaxBlockLength is the longest block length which a client may ask the
+    // Server to match its files against.  Protocols from 30 on do not allow
+    // more than 128KB, but older ones allow 512MB, and a transfer takes
+    // memory of about three times the length (never more than the file).  A
+    // request for a longer block is refused by name.  Zero, or less, means
+    // DefaultMaxBlockLength.
+    MaxBlockLength int
 }
 
-// NewServer lists modules to clients in the order given.  A module needs a filesystem and a unique name which is a single path element.
+// DefaultMaxBlockLength is 16MB: far past what a client picks for itself (the
+// square root of the file's size, so less than this for any file below
+// 256TB), and past what any protocol from 30 on can say.
+const DefaultMaxBlockLength = 1 << 24
+
+// NewServer lists modules to clients in the order given.  A module needs a filesystem and a unique name which is a single path element, and its comment, a line of the listing, can hold no line break or NUL.  A nil module is an error.
 func NewServer(mods ...*ServerModule) (*Server, error)
 
 // ServerModule wraps a backing filesystem with rsync module configuration.
 type ServerModule struct {
     Name    string // module name
-    Comment string // displayed in #list
+    Comment string // displayed in #list; no line break or NUL
 
     // FS is the filesystem served.  Paths chosen by clients are confined to it, including through its symbolic links, but an implementation such as os.DirFS does not defend against a link being swapped in while a request is running; prefer the filesystem of an os.Root, though until Go opens the directories above a name for searching alone (https://go.dev/issue/81605) it cannot serve names below a directory which the server can search but not read.
     //
@@ -738,15 +758,16 @@ func (s *Server) HandleConnection(rw io.ReadWriter) error
 **What a client may ask for.**  The client's arguments decide which fields and phases exist on the wire, so the server works from an allowlist: anything it does not understand is refused by name rather than ignored.
 
 - paths: files, directories (with or without a trailing slash), several sources, wildcards, escaped and protected (`-s`) arguments; a missing path is reported and the rest are served
+- wildcards are read as a daemon reads them, by rsync's own `wildmatch` (and not `path.Match`, which a client could tell from it): `[!x]` and `[^x]` both negate a class, a class can name a POSIX one such as `[[:alpha:]]`, `*` and `?` stop at a `/` which `**` crosses, and a pattern which is malformed matches nothing
 - listing: `-r`, `-d`, neither, and `--list-only`
 - metadata: `-l`, `-o`, `-g`, `-D`, `--specials`, `-H` (hard links are known where a module's `fs.FS` gives device and inode numbers, as a `*syscall.Stat_t` from `FileInfo.Sys` on Unix does), `--numeric-ids`
 - transfer: `-n`, `--inplace`, `--checksum-seed`, `--ignore-missing-args`, `--ignore-errors`, and delete statistics
 - options which only affect the client's own side, output, or pacing (`--delete` and friends, `--partial`, `--timeout`, `--bwlimit`, etc)
 - refused: pushes, compression (`-z`), `-c`, `--checksum-choice`, filter rules (other than the `- /*/*` with which old clients list a single level), `-R`, `-L`, `-x`, `-A`, `-X`, atimes and crtimes, `--append`, `--files-from`, and anything else not listed above
 
-Only regular files, directories, and symbolic links are served; other files are skipped with a message.  A file or directory which cannot be read is reported to the client, which sees the same I/O error bits an upstream daemon would send, and the transfer carries on.
+Only regular files, directories, and symbolic links are served; other files are skipped with a message.  A file or directory which cannot be read is reported to the client, which sees the same I/O error bits an upstream daemon would send, and the transfer carries on.  A file which was listed and is gone by the time it is wanted is only a warning (a message in the log, and `IOERR_VANISHED`), as for upstream, so that a client exits with status 24 from protocol 30 on and not the 23 of an error; a client below 30 is sent it as a plain message (as upstream's daemon does for 28 and 29), and below 28 as an error.  Everything the Server says to a client's log is cut to the length a real client reads (`mux.MaxControlPayload`, with "[...]" at the cut, as upstream does), since a name which the client chose can be thousands of bytes, and quoting it makes it longer.
 
-Files are read as they are sent, so the memory a transfer takes grows with the client's block size rather than the file size.  A file which turns out to be unreadable, or shorter than it was, after its data has started is padded with zeros and sent with a checksum which cannot match, along with the reason.
+Files are read as they are sent, so the memory a transfer takes grows with the client's block size rather than the file size: about three block lengths, and never more than the file.  Protocols below 30 allow blocks of 512MB, so how long a block a client may ask for is the caller's to say (`Server.MaxBlockLength`, 16MB unless set), and one which asks for more is refused by name.  The strong sums of its blocks (up to 16 million of them) are held too, and what they take follows what the client has sent.  A file which turns out to be unreadable, or shorter than it was, after its data has started is padded with zeros and sent with a checksum which cannot match, along with the reason.
 
 **Design notes for Server:**
 
@@ -841,7 +862,8 @@ func BufPipe() (a, b io.ReadWriteCloser)
 - Names are escaped so that the daemon never treats them as patterns, and an entry which was not asked for is a protocol error, as is any name which `fs.ValidPath` rejects.
 - Releases of rsync before 3.0 (known by their bare greeting) can take a requested name beginning with "-" for options.  Such a name is asked for as the module root, recursively, behind filter rules keeping only it and the directories on the way, which the daemon never reads as options.  The daemon cannot then follow symbolic links among those directories, so the Client does.
 - Symbolic links: the daemon resolves links among a name's directories; the Client follows a final one itself for `Open` and `Stat`, refusing absolute targets and any which leave the module, up to 40 deep.
-- File data streams: `Read` pulls from the connection as the caller consumes it, with no buffering of whole files and no goroutines.  The protocol's checksum covers the whole file, so it can only be verified at the end: a mismatch is returned by `Read` in place of `io.EOF`, and data already read must then be discarded.  `Close` before the end just hangs up.
+- File data streams: `Read` pulls from the connection as the caller consumes it, with no buffering of whole files and no goroutines.  The protocol's checksum covers the whole file, so it can only be verified at the end: a mismatch is returned by `Read` in place of `io.EOF`, and data already read must then be discarded.  `Close` before the end just hangs up.  A file may be sent a little longer than it was listed (it can grow in between, and an appended log often does), but not by more than its size and a megabyte: past that `Read` fails, so that a daemon which does not stop cannot make `fs.ReadFile` take everything it is given.
+- A daemon does not choose how much a `Client` keeps or how long it reads.  A file list may take 512MB (about 256 bytes an entry and the length of each name), the lines of a message of the day or a module listing which are not modules are read up to 65536, a listing holds at most 4096 modules, and a daemon which asks for authentication more than three times gets no more answers, since each says what the password hashes to for a challenge it chose.  A transport which is slow rather than large is for the caller to give a deadline (in `Dial`).
 - Every error from an `fs.FS` method is an `*fs.PathError`.
 - `FileInfo.Sys()` returns the entry's `*protocol.FlistEntry`, which carries what `io/fs` has no room for (ownership, device numbers, hard links, etc).
 - Hard links are asked for (`-H`) and reported as the daemon gives them, which depends on the protocol version in use.  From protocol 30, `Hlinked` says that the file has other names and `HlinkNdx` is only a position in the daemon's list, so it means nothing outside one listing.  Below 30 (for every regular file below 28, and for those with several links in 28 and 29) the entry holds the daemon's own `Dev` and `Ino`, which match across directories.  A single request cannot say more than that, since a daemon only groups hard links within one request.

@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-sender-selftest_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test proto-sender-selftest_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test is: a self-test / bitrot guard for the pure-Python rsync sender the testsuite uses to push (possibly malformed) file lists at a real daemon.  It pins the encoder against the rsync binary under test by checking that the daemon's recv_file_entry() actually parses the encoded bytes: a well-formed flat file list parses with no flist error, and an entry whose name length is encoded as XMIT_LONG_NAME + an absurd varint trips recv_file_entry's "overflow: xflags=..." guard -- which is only reachable if the flags byte and the varint name length were read exactly, proving the encoder/decoder pair is aligned (a desync would error elsewhere, or not at all).
 //

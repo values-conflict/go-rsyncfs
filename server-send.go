@@ -21,6 +21,8 @@ type transferState struct {
 	mw      *mux.Writer
 	ver     int
 	seed    int32
+	// maxBlock is the longest block length which the client may ask for (Server.MaxBlockLength)
+	maxBlock int32
 
 	// seedFix mirrors upstream proper_seed_order (CF_CHKSUM_SEED_FIX).
 	seedFix bool
@@ -62,6 +64,7 @@ func (s *Server) doServerSender(conn *countingConn, h *handshakeResult) error {
 		in:        conn,
 		ver:       h.ver,
 		seed:      h.seed,
+		maxBlock:  s.maxBlockLength(),
 		seedFix:   h.seedFix,
 		checksum:  h.checksum,
 		varint:    h.varint,
@@ -134,7 +137,7 @@ func (s *Server) doServerSender(conn *countingConn, h *handshakeResult) error {
 
 // refuse tells the client why its request cannot be served and returns that as an error.
 func (st *transferState) refuse(reason string) error {
-	if err := st.mw.SendMsg(mux.MsgErrorXfer, []byte("ERROR: "+reason+"\n")); err != nil {
+	if err := st.mw.SendMsg(mux.MsgErrorXfer, logLine("ERROR: "+reason)); err != nil {
 		return fmt.Errorf("refusing request (%s): %w", reason, err)
 	}
 	// from protocol 31 on the client can be told to exit instead of waiting to find the connection gone
@@ -374,10 +377,12 @@ func openRegular(fsys fs.FS, name string) (fs.File, fs.FileInfo, error) {
 
 // notSent tells the client that a file it asked for cannot be sent, and carries on (upstream send_files).
 func (st *transferState) notSent(ndx int32, entry fileEntry, cause error) error {
+	// a file which is not there has vanished, which is a warning; failing to open it for any other reason is an error
 	if errors.Is(cause, fs.ErrNotExist) {
-		st.ioError |= protocol.IOERRVanished
-	}
-	if err := st.fail("send_files failed to open", entry.source, cause); err != nil {
+		if err := st.vanished(entry.source); err != nil {
+			return err
+		}
+	} else if err := st.fail("send_files failed to open", entry.source, cause); err != nil {
 		return err
 	}
 	if st.ver < 30 {

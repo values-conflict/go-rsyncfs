@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-hlink-gnum_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test proto-hlink-gnum_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: with inc_recurse, a non-first hard-link entry carries first_hlink_ndx as its gnum, and a peer can back-reference a gnum that no earlier flist ever declared via XMIT_HLINK_FIRST.  recv_file_entry() only bounds it as [0, ndx_start + used), and the new-node branch in match_gnums() (hlink.c) then hit assert(gnum >= hlink_flist->ndx_start) -- a remotely-reachable abort() of the generator on default (assert-enabled) builds.  The fix replaces the assert with a clean RERR_PROTOCOL; the receiver-side half of the defense is recv_file_entry's bounds check itself ("hard-link reference out of range"), which is the rule this port pins.
 //

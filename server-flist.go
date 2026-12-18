@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
 	"github.com/values-conflict/go-rsyncfs/protocol/mux"
@@ -33,14 +34,46 @@ type systemStat struct {
 	dev, ino, nlink int64
 }
 
+// vanished tells the client that a file which was going to be part of the transfer is gone, as upstream's sender does for one which is no longer there (flist.c and sender.c): a warning, which makes a client exit with a status of its own and not the one for errors.  Clients below protocol 30 have no code for a warning, so one below 28 is sent a transfer error (which is what upstream's daemon does for them) and one of 28 or 29 an ordinary message.
+func (st *transferState) vanished(name string) error {
+	st.ioError |= protocol.IOERRVanished
+	text := logLine(fmt.Sprintf("file has vanished: %q", name))
+	switch {
+	case st.ver < 28:
+		return st.mw.SendMsg(mux.MsgErrorXfer, text)
+	case st.ver < 30:
+		return st.mw.SendMsg(mux.MsgInfo, text)
+	}
+	return st.mw.SendMsg(mux.MsgWarning, text)
+}
+
+// logLine is a message for the client's log, one line of which a real client takes no more than [mux.MaxControlPayload]-1 bytes (it ends the connection for a longer one), so a long name or list in it is cut short, and the line says so.  A name the client chose can be thousands of bytes, and quoting it can make it four times that.
+func logLine(text string) []byte {
+	const ellipsis = "[...]"
+	if len(text) > mux.MaxControlPayload-2 {
+		// cut where upstream does, and marked as it marks it (rprintf)
+		text = text[:mux.MaxControlPayload-2-len(ellipsis)]
+		// not in the middle of a character
+		start := len(text) - 1
+		for start > 0 && !utf8.RuneStart(text[start]) {
+			start--
+		}
+		if !utf8.FullRuneInString(text[start:]) {
+			text = text[:start]
+		}
+		text += ellipsis
+	}
+	return []byte(text + "\n")
+}
+
 // complain sends the client a transfer error, which also makes it exit unsuccessfully.
 func (st *transferState) complain(format string, args ...any) error {
-	return st.mw.SendMsg(mux.MsgErrorXfer, []byte("rsync: [sender] "+fmt.Sprintf(format, args...)+"\n"))
+	return st.mw.SendMsg(mux.MsgErrorXfer, logLine("rsync: [sender] "+fmt.Sprintf(format, args...)))
 }
 
 // inform sends the client an informational message.
 func (st *transferState) inform(format string, args ...any) error {
-	return st.mw.SendMsg(mux.MsgInfo, []byte(fmt.Sprintf(format, args...)+"\n"))
+	return st.mw.SendMsg(mux.MsgInfo, logLine(fmt.Sprintf(format, args...)))
 }
 
 // fail reports that op on the named file failed, remembering the I/O error for the client unless the file merely does not exist.
@@ -120,7 +153,13 @@ func (st *transferState) addContents(dir, prefix string) error {
 		source := path.Join(dir, child.Name())
 		info, err := child.Info()
 		if err != nil {
-			if err := st.fail("stat", source, err); err != nil {
+			// listed a moment ago and gone since
+			if errors.Is(err, fs.ErrNotExist) {
+				err = st.vanished(source)
+			} else {
+				err = st.fail("stat", source, err)
+			}
+			if err != nil {
 				return err
 			}
 			continue
@@ -305,10 +344,14 @@ func flistNameCmp(nameA string, dirA bool, nameB string, dirB bool, version int)
 // modeToWire converts fs.FileMode to the raw wire mode (S_IFDIR | 0755, etc).
 func modeToWire(mode fs.FileMode) uint32 {
 	wire := uint32(mode.Perm())
-	for bit, flag := range map[uint32]fs.FileMode{0o4000: fs.ModeSetuid, 0o2000: fs.ModeSetgid, 0o1000: fs.ModeSticky} {
-		if mode&flag != 0 {
-			wire |= bit
-		}
+	if mode&fs.ModeSetuid != 0 {
+		wire |= 0o4000
+	}
+	if mode&fs.ModeSetgid != 0 {
+		wire |= 0o2000
+	}
+	if mode&fs.ModeSticky != 0 {
+		wire |= 0o1000
 	}
 	switch {
 	case mode.IsDir():

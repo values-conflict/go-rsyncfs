@@ -100,8 +100,9 @@ func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
 		}
 	}
 
-	// write xflags
-	if err := writeXflags(w.w, xflags, e.Mode, w.version, w.varintFlistFlags); err != nil {
+	// write xflags, which may come out with a bit which only keeps the byte from being zero, and which the name which follows has to be written to match
+	xflags, err := writeXflags(w.w, xflags, e.Mode, w.version, w.varintFlistFlags)
+	if err != nil {
 		return err
 	}
 
@@ -115,7 +116,7 @@ func (w *FlistWriter) WriteEntry(e *FlistEntry) error {
 		}
 	}
 	if xflags&XmitLongName != 0 {
-		if err := WriteVarint(w.w, int32(l2)); err != nil {
+		if err := writeVarint30(w.w, w.version, int32(l2)); err != nil {
 			return err
 		}
 	} else {
@@ -461,14 +462,14 @@ func (w *FlistWriter) computeXflags(e *FlistEntry) int {
 	return xflags
 }
 
-// writeXflags encodes the xflags value according to the protocol version.
-func writeXflags(w io.Writer, xflags int, mode uint32, version int, varintFlistFlags bool) error {
+// writeXflags encodes the xflags value according to the protocol version, and returns the value as it went out: upstream (flist.c send_file_entry) keeps one variable for it, so a flag which is only there to keep the first byte from being zero also decides how the name is written.
+func writeXflags(w io.Writer, xflags int, mode uint32, version int, varintFlistFlags bool) (int, error) {
 	if varintFlistFlags {
 		// proto-32 compat: varint encoding, zero sent as sentinel
 		if xflags == 0 {
 			xflags = XmitExtendedFlags
 		}
-		return WriteVarint(w, int32(xflags))
+		return xflags, WriteVarint(w, int32(xflags))
 	}
 
 	if version >= 28 {
@@ -479,9 +480,9 @@ func writeXflags(w io.Writer, xflags int, mode uint32, version int, varintFlistF
 		}
 		if (xflags&0xFF00 != 0) || xflags == 0 {
 			xflags |= XmitExtendedFlags
-			return WriteUint16(w, uint16(xflags))
+			return xflags, WriteUint16(w, uint16(xflags))
 		}
-		return writeByte(w, byte(xflags))
+		return xflags, writeByte(w, byte(xflags))
 	}
 
 	// proto < 28: single byte, avoid zero
@@ -493,5 +494,5 @@ func writeXflags(w io.Writer, xflags int, mode uint32, version int, varintFlistF
 			xflags = XmitTopDir
 		}
 	}
-	return writeByte(w, byte(xflags))
+	return xflags, writeByte(w, byte(xflags))
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"math"
 
 	"golang.org/x/crypto/md4"
 )
@@ -190,10 +189,7 @@ func ReadSumHead(r io.Reader, version int) (SumHead, error) {
 	if sh.Count > 0 && sh.BLength == 0 {
 		return SumHead{}, fmt.Errorf("invalid zero block length")
 	}
-	// the blocks describe the file's contents, and a file length is a varlong30 (int32) -- count*blength past that would overflow any downstream arithmetic on the product
-	if sh.BLength > 0 && sh.Count > math.MaxInt32/sh.BLength {
-		return SumHead{}, fmt.Errorf("invalid checksum count %d (count*block length exceeds a file length)", sh.Count)
-	}
+	// upstream only bounds count*blength where off_t is 32 bits wide; file lengths are 64-bit here (and varlong on the wire), so a basis file past 2 GiB is legal, and the product fits an int64 with room to spare
 	if version >= 27 && (sh.S2Length < 0 || sh.S2Length > MaxStrongHashLength) {
 		return SumHead{}, fmt.Errorf("invalid checksum length %d", sh.S2Length)
 	}

@@ -3,6 +3,8 @@ package protocol
 import (
 	"bytes"
 	"io"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -444,5 +446,72 @@ func TestFlistProto26(t *testing.T) {
 	}
 	if entry.Mtime != 1000000 {
 		t.Errorf("Mtime = %d, want %d", entry.Mtime, 1000000)
+	}
+}
+
+// TestFlistNameLengthEncoding pins the bytes of a name's length, which a writer and a reader which are wrong in the same way read back correctly: below protocol 30 a length which needs XMIT_LONG_NAME is a plain int32 (upstream write_varint30), and from there a varint.
+func TestFlistNameLengthEncoding(t *testing.T) {
+	t.Parallel()
+	name := strings.Repeat("n", 300)
+	for _, tt := range []struct {
+		version int
+		varint  bool
+		want    []byte // what follows the xflags byte of the first entry
+	}{
+		{20, false, []byte{0x2c, 0x01, 0x00, 0x00}},
+		{27, false, []byte{0x2c, 0x01, 0x00, 0x00}},
+		{28, false, []byte{0x2c, 0x01, 0x00, 0x00}},
+		{29, false, []byte{0x2c, 0x01, 0x00, 0x00}},
+		{30, false, []byte{0x81, 0x2c}},
+		{31, true, []byte{0x81, 0x2c}},
+		{33, true, []byte{0x81, 0x2c}},
+	} {
+		t.Run(strconv.Itoa(tt.version), func(t *testing.T) {
+			t.Parallel()
+			var wire bytes.Buffer
+			w := NewFlistWriter(&wire, tt.version, tt.varint)
+			if err := w.WriteEntry(&FlistEntry{Name: name, Mode: 0o100644, Size: 1, Mtime: 1e9}); err != nil {
+				t.Fatal(err)
+			}
+			out := wire.Bytes()
+			if len(out) < 1+len(tt.want) || !bytes.Equal(out[1:1+len(tt.want)], tt.want) {
+				t.Fatalf("after the xflags byte %#x: % x, want % x", out[0], out[1:min(len(out), 1+len(tt.want))], tt.want)
+			}
+			if got, err := NewFlistReader(&wire, tt.version, tt.varint).ReadEntry(); err != nil || got.Name != name {
+				t.Fatalf("ReadEntry = %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// TestFlistPlaceholderLongName pins the other way XMIT_LONG_NAME gets set: below protocol 28 a directory which has nothing to flag is given it so that the flag byte is not zero (which ends the list), and then its name is written as upstream's one variable for the flags says, with a length of four bytes.
+func TestFlistPlaceholderLongName(t *testing.T) {
+	t.Parallel()
+	// nothing in common with the state a writer starts with: no same mode, time, uid, or gid, and no name to share
+	dir := &FlistEntry{Name: ".", Mode: 0o040755, Mtime: 1e9, UID: 1, GID: 1}
+	for _, tt := range []struct {
+		version int
+		want    []byte // the bytes before the name, which is "."
+	}{
+		{26, []byte{0x40, 1, 0, 0, 0}},
+		{27, []byte{0x40, 1, 0, 0, 0}},
+		// from 28 a placeholder is the extended flags, which are two bytes and bring no long name
+		{28, []byte{0x04, 0x00, 1}},
+		{29, []byte{0x04, 0x00, 1}},
+	} {
+		t.Run(strconv.Itoa(tt.version), func(t *testing.T) {
+			t.Parallel()
+			var wire bytes.Buffer
+			if err := NewFlistWriter(&wire, tt.version, false).WriteEntry(dir); err != nil {
+				t.Fatal(err)
+			}
+			out := wire.Bytes()
+			if !bytes.HasPrefix(out, append(bytes.Clone(tt.want), '.')) {
+				t.Fatalf("wire = % x, want it to start % x 2e", out[:min(len(out), 8)], tt.want)
+			}
+			if got, err := NewFlistReader(&wire, tt.version, false).ReadEntry(); err != nil || got.Name != "." {
+				t.Fatalf("ReadEntry = %v, %v", got, err)
+			}
+		})
 	}
 }

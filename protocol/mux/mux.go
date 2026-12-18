@@ -29,9 +29,16 @@ const (
 
 	// maxXferDiags bounds how many of a peer's transfer errors are retained
 	maxXferDiags = 100
+
+	// MaxControlPayload is one more than the longest payload which a [Reader] takes from a control message, which is upstream's BIGPATHBUFLEN: it reads every log message and the name of a deleted file into a buffer of that size, and ends the connection for one which does not fit.  Everything but MSG_DATA is far shorter in practice, so a peer's claim of megabytes is a protocol error which costs no memory.  A [Writer] puts no such limit on what it sends, so a sender which means to keep a real peer from aborting has to keep to it itself.
+	MaxControlPayload = 4096 + 1024
+
+	// readStep is how much of a long frame a [Reader] takes in at a time: the length which a peer claims never sizes the memory held for it, which only grows as the bytes arrive
+	readStep = 64 * 1024
 )
 
-var ErrPayloadTooLarge = errors.New("payload exceeds maximum frame size") // max is 2^24-1 bytes (~16MB); the header only has room for a 24-bit length field
+// ErrPayloadTooLarge is returned by a [Writer] for a payload which would not fit the 24-bit length field of a frame header (2^24-1 bytes, about 16MB), and is wrapped by the error of a [Reader] which meets a control message longer than [MaxControlPayload].
+var ErrPayloadTooLarge = errors.New("payload exceeds maximum frame size")
 
 // Message codes matching upstream rsync enum msgcode.
 const (
@@ -66,8 +73,10 @@ type Writer struct {
 	w       io.Writer
 	buf     bytes.Buffer // accumulates raw writes for batching into MSG_DATA frames
 	bufSize int          // max buffer size before auto-flush (0 = unlimited)
+	err     error        // the first failure to write to w, which every later call returns: a frame which went out in part leaves the stream with no place for another to start
 }
 
+// NewWriter returns a Writer which frames what it is given for w.  A failure to write to w is final: every call after it returns the same error.
 func NewWriter(w io.Writer) *Writer {
 	return &Writer{w: w, bufSize: defaultBufSize}
 }
@@ -84,6 +93,9 @@ func (w *Writer) SetBufferSize(size int) {
 // Multiple small Writes are batched into larger frames for efficiency.
 // If the buffer is full, it is flushed before more data is written, keeping buffered memory bounded by the configured buffer size.
 func (w *Writer) Write(p []byte) (n int, err error) {
+	if w.err != nil {
+		return 0, w.err
+	}
 	if w.bufSize == 0 {
 		return w.buf.Write(p)
 	}
@@ -112,6 +124,9 @@ func (w *Writer) Write(p []byte) (n int, err error) {
 // Flush sends accumulated data as MSG_DATA frame(s).
 // If the buffer is empty, Flush is a no-op.
 func (w *Writer) Flush() error {
+	if w.err != nil {
+		return w.err
+	}
 	if w.buf.Len() == 0 {
 		return nil
 	}
@@ -158,8 +173,11 @@ func (w *Writer) writeFrame(code uint8, payload []byte) error {
 	if len(payload) > 0 {
 		copy(combined[4:], payload)
 	}
-	_, err := w.w.Write(combined)
-	return err
+	if _, err := w.w.Write(combined); err != nil {
+		w.err = err
+		return err
+	}
+	return nil
 }
 
 // Reader reads multiplexed frames from an [io.Reader].
@@ -188,6 +206,7 @@ type Reader struct {
 	ioError uint32
 }
 
+// NewReader returns a Reader which unwraps the frames read from r.
 func NewReader(r io.Reader) *Reader { return &Reader{r: r} }
 
 // IOError returns the union of the I/O error bits the peer has reported in MsgIOError frames so far.  The bits are as sent, so mask them with protocol.IOERRValidMask before trusting them.
@@ -346,18 +365,42 @@ func (r *Reader) readFrame() (code uint8, payload []byte, err error) {
 		return 0, nil, fmt.Errorf("invalid multiplex tag %#08x", tag)
 	}
 	code = uint8(tag>>24) - mplexBase
-	payloadLen := tag & 0xFFFFFF
+	payloadLen := int(tag & 0xFFFFFF)
 
-	payload = make([]byte, payloadLen)
-	if payloadLen > 0 {
-		if _, err = io.ReadFull(r.r, payload); err != nil {
-			if err == io.EOF {
-				err = io.ErrUnexpectedEOF
-			}
-			return 0, nil, err
+	// upstream ends the connection for a control message which does not fit its buffer, and so does this, before any of it is read
+	if code != MsgData && payloadLen >= MaxControlPayload {
+		return 0, nil, fmt.Errorf("multiplexing overflow %d:%d: %w", code, payloadLen, ErrPayloadTooLarge)
+	}
+
+	if payload, err = readPayload(r.r, payloadLen); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
 		}
+		return 0, nil, err
 	}
 	return code, payload, nil
+}
+
+// readPayload reads exactly n bytes from r.  A long payload is taken in steps, so that a peer which claims 16MB and sends nothing holds no more memory than it has sent.
+func readPayload(r io.Reader, n int) ([]byte, error) {
+	if n <= readStep {
+		payload := make([]byte, n)
+		if n > 0 {
+			if _, err := io.ReadFull(r, payload); err != nil {
+				return nil, err
+			}
+		}
+		return payload, nil
+	}
+	payload := make([]byte, 0, readStep)
+	for len(payload) < n {
+		step := min(readStep, n-len(payload))
+		payload = slices.Grow(payload, step)[:len(payload)+step]
+		if _, err := io.ReadFull(r, payload[len(payload)-step:]); err != nil {
+			return nil, err
+		}
+	}
+	return payload, nil
 }
 
 // UnexpectedMsgError is returned by [Reader.Read] and [Reader.ReadDataChunk] for a control message which the data stream cannot absorb by itself, such as MsgNoSend.

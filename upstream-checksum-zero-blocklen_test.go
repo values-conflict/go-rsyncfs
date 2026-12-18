@@ -1,6 +1,7 @@
 package rsyncfs
 
-// Port of the upstream testsuite test checksum-zero-blocklen_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2 (#1141)").
+// Port of the upstream testsuite test checksum-zero-blocklen_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a malicious RECEIVER (its generator) can put a count>0 / blength=0 checksum header on the receiver→sender path.  Upstream's read_sum_head() (io.c) used to hand that zero block length to the hash-table and block-size arithmetic without a guard, so the test pins the guard: "Invalid zero block length" (RERR_PROTOCOL), no crash.
 //
@@ -155,7 +156,10 @@ func TestUpstream_ChecksumZeroBlocklen_SumHeadGuards(t *testing.T) {
 		{"block length past OLD_MAX_BLOCK_SIZE (proto < 30)", 27, head(1, 1<<29+1, 16, 0), "invalid block length"},
 		{"count>0 with zero block length", 33, head(1, 0, 16, 0), "invalid zero block length"},
 		{"count>0 with zero block length (proto < 27, 12-byte head)", 26, head(1, 0, 0, 0)[:12], "invalid zero block length"},
-		{"count*blength past an int32 file length", 33, head(1<<30, 4, 16, 0), "count*block length exceeds a file length"},
+		// upstream bounds count*blength only where off_t is 32 bits, so a basis file past 2 GiB is a legal request
+		{"count*blength past an int32 file length", 33, head(1<<30, 4, 16, 0), ""},
+		{"count*blength of a 3 GiB basis", 33, head(56760, 56784, 16, 100), ""},
+		{"count*blength of a 100 GiB basis at the largest block", 33, head(1<<20, 1<<17, 16, 0), ""},
 		{"count*blength at the int32 boundary", 33, head(1073741823, 2, 16, 0), ""},
 		{"s2length past the digest length", 33, head(1, 700, 32, 0), "invalid checksum length"},
 		{"negative s2length", 33, head(1, 700, -1, 0), "invalid checksum length"},

@@ -28,9 +28,9 @@ type fileWindow struct {
 	err   error
 }
 
-// newFileWindow reads the file of the given size from r for a client whose blocks are of blockLength bytes.
+// newFileWindow reads the file of the given size from r for a client whose blocks are of blockLength bytes.  The window holds the block being looked at, the data behind it which is not yet sent (a block and a chunk at most), and the read-ahead beyond it, so a client which claims a long block length is given memory of about three times that, however little it sent to say so, and never more than the file.  The longest it may claim is [Server.MaxBlockLength], since protocols before 30 allow 512MB.  The read-ahead cannot be much shorter than a block: each refill moves what the window still holds, which only averages out to a byte or two per byte read if a refill reads about as much as that.
 func newFileWindow(r io.Reader, size int64, blockLength int32, sum hash.Hash) *fileWindow {
-	return &fileWindow{r: r, size: size, sum: sum, readAhead: max(minReadAhead, 3*int64(blockLength))}
+	return &fileWindow{r: r, size: size, sum: sum, readAhead: max(minReadAhead, int64(blockLength))}
 }
 
 // bytes returns the n bytes at offset, which must lie within the file and not before what has been released.  They are only valid until the next call.

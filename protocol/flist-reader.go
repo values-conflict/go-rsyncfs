@@ -141,7 +141,7 @@ func (r *FlistReader) readEntryBody(xflags int) (*FlistEntry, error) {
 
 	var l2 int
 	if xflags&XmitLongName != 0 {
-		v, err := ReadVarint(r.r)
+		v, err := readVarint30(r.r, r.version)
 		if err != nil {
 			return nil, err
 		}
