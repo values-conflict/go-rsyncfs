@@ -24,6 +24,7 @@ var (
 	_ fusefs.NodeReadlinker     = (*node)(nil)
 	_ fusefs.NodeOpener         = (*node)(nil)
 	_ fusefs.NodeOpendirHandler = (*node)(nil)
+	_ fusefs.NodeStatfser       = (*node)(nil)
 )
 
 // Getattr describes the node, which costs a question to the daemon unless the kernel still trusts the last answer.
@@ -81,4 +82,10 @@ func (n *node) Open(ctx context.Context, flags uint32) (fusefs.FileHandle, uint3
 // OpendirHandle opens a directory.  Nothing is asked of the daemon yet: the listing is taken when the first entry is wanted, and kept until the handle is released.
 func (n *node) OpendirHandle(ctx context.Context, flags uint32) (fusefs.FileHandle, uint32, syscall.Errno) {
 	return &dirHandle{n: n}, 0, 0
+}
+
+// Statfs says what nobody has told the adapter: the protocol knows nothing of how big a module is or of what space is free on its host, so the counts stay zero, but the sizes which a program divides or allocates by are not left at go-fuse's zeros.  The names are as long as a Linux name may be.
+func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
+	out.Bsize, out.Frsize, out.NameLen = blockSize, blockSize, 255
+	return 0
 }

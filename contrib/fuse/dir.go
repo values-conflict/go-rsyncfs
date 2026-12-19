@@ -37,7 +37,7 @@ func (d *dirHandle) load() {
 	d.loaded = true
 	entries, err := fs.ReadDir(d.n.m.fsys, d.n.path)
 	if err != nil {
-		d.failure = d.n.m.fail("readdir", d.n.path, err)
+		d.failure = d.n.m.failList("readdir", d.n.path, err)
 		if len(entries) == 0 {
 			return
 		}

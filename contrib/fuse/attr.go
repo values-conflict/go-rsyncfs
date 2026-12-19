@@ -73,6 +73,10 @@ func (m *mount) fillAttr(a *fuse.Attr, info fs.FileInfo) {
 	if mode.IsDir() {
 		a.Nlink = 2
 	}
+	// a daemon of protocol 30 or later flags every name of a file which has others, though not how many or where they are, so two is as much as is known; nothing else says it (before 30 an entry holds numbers for most files, or for all, and which it is the entry does not say)
+	if e, ok := info.Sys().(*protocol.FlistEntry); ok && e.Hlinked && !mode.IsDir() {
+		a.Nlink = 2
+	}
 
 	a.Uid, a.Gid = m.owner(info)
 	if e, ok := info.Sys().(*protocol.FlistEntry); ok && mode&fs.ModeDevice != 0 {

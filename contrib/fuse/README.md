@@ -40,7 +40,9 @@ The listing is held by the open directory, and the transfer by the open file: th
 - the checksum which covers a file arrives after its last byte, so the read which reaches the end of the file is the one which fails, with `EIO`, if the data was damaged (what the kernel took from earlier reads is already cached, which a failure can only warn about)
 - the kernel reads ahead with several requests at once and nothing orders their arrival, so the last megabyte read is kept to answer those which come a little late; a read which goes back further than that (a `seek` to the start of a big file, say) starts the transfer over
 - the kernel is told that a file's data is good for as long as its size and modification time say so, which is the same bet rsync's own quick check makes
-- a directory listing which the daemon reports as incomplete is delivered as far as it goes, and then it is `EIO`; a name which cannot be found because of it is `EIO` too, and not "no such file", since nobody has checked
+- a directory listing which the daemon reports as incomplete is delivered as far as it goes, and then it is `EIO`; a name which the daemon cannot find is "no such file" even when it also reported I/O errors, since a daemon of protocol 30 or older does for every name which is not there (what that gets wrong is a name inside a directory the daemon could not read, which is told as missing where a filesystem of its own would say it was not allowed)
+- the protocol says nothing of how big a module is or what is free where it lives, so the counts which `df` shows are zero; the block size and the longest name are set, since programs divide and allocate by those
+- a daemon which cannot be reached, or refuses the password, is an error from the command at once, with its own words, before anything is mounted
 - an unexpected `EIO` is logged with its cause when `Options.Logger` is set (the `rsyncfs` command always sets it), since the application will only see "input/output error"
 - the package starts no goroutines of its own, though go-fuse serves each request in one, so the `Client` is called concurrently, which it is built for
 

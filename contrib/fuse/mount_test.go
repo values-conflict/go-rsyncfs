@@ -2,6 +2,7 @@ package rsyncfuse
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"io/fs"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -195,4 +197,12 @@ func skipOrFail(t *testing.T, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 	t.Skipf(format+" (set RSYNCFUSE_REQUIRE_MOUNT=1 to fail instead)", args...)
+}
+
+// a root which cannot be had is an error of its own and not a failed mount, and nothing is mounted: this needs no FUSE at all
+func TestMountRefusesARootWhichCannotBeHad(t *testing.T) {
+	_, err := Mount(t.TempDir(), missFS{}, nil)
+	if !errors.Is(err, fs.ErrNotExist) || !strings.HasPrefix(err.Error(), "root: ") {
+		t.Errorf("got %v, want the root's own error", err)
+	}
 }

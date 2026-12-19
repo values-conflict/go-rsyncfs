@@ -88,6 +88,23 @@ func TestFillAttr(t *testing.T) {
 			t.Errorf("times: %v", &a)
 		}
 	})
+	// the daemon flags the names of a file which has others, and that is all it says of them
+	t.Run("hard link", func(t *testing.T) {
+		var a fuse.Attr
+		(&mount{}).fillAttr(&a, info{mode: 0o644, sys: &protocol.FlistEntry{Hlinked: true}})
+		if a.Nlink != 2 {
+			t.Errorf("nlink = %d, want 2 (it has at least one other name)", a.Nlink)
+		}
+		(&mount{}).fillAttr(&a, info{mode: 0o644, sys: &protocol.FlistEntry{}})
+		if a.Nlink != 1 {
+			t.Errorf("nlink = %d, want 1 for a file with one name", a.Nlink)
+		}
+		// the numbers of an older protocol are not a claim of links: every regular file may have them
+		(&mount{}).fillAttr(&a, info{mode: 0o644, sys: &protocol.FlistEntry{Dev: 1, Ino: 2}})
+		if a.Nlink != 1 {
+			t.Errorf("nlink = %d, want 1 from a device and inode alone", a.Nlink)
+		}
+	})
 	t.Run("directory", func(t *testing.T) {
 		var a fuse.Attr
 		(&mount{}).fillAttr(&a, info{mode: fs.ModeDir | 0o755, size: 4096})

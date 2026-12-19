@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseTarget(t *testing.T) {
 	tests := []struct {
@@ -41,6 +44,21 @@ func TestParseTargetRefuses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got, err := parseTarget(tt.raw); err == nil {
 				t.Errorf("parseTarget(%q) = %+v, want an error", tt.raw, got)
+			}
+		})
+	}
+}
+
+// a daemon which cannot be reached is told plainly, before there is any mount to fail inside of (so this needs no FUSE), whether it is a module which is wanted or all of them
+func TestRunUnreachableDaemon(t *testing.T) {
+	for _, url := range []string{"rsync://127.0.0.1:1/data", "rsync://127.0.0.1:1"} {
+		t.Run(url, func(t *testing.T) {
+			err := run([]string{url, t.TempDir()}, "")
+			if err == nil || !strings.Contains(err.Error(), "refused") {
+				t.Errorf("got %v, want the daemon's refusal", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "mount(2)") {
+				t.Errorf("got %v, which went as far as mounting", err)
 			}
 		})
 	}

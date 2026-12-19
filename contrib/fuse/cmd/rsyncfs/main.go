@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/url"
@@ -75,6 +76,13 @@ func run(args []string, password string) error {
 		}
 		client.AuthUser = target.user
 		client.AuthResponse = rsyncfs.PasswordAuth(password)
+	}
+
+	// a module is looked at by Mount, but all of a daemon's modules have no root of their own to look at, so they are listed: an unreachable daemon is told here, plainly, and not found out inside mount(2)
+	if target.module == "" {
+		if _, err := fs.ReadDir(client, "."); err != nil {
+			return fmt.Errorf("list the modules of %s: %w", target.addr, err)
+		}
 	}
 
 	opts := &rsyncfuse.Options{

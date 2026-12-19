@@ -2,12 +2,15 @@ package rsyncfuse
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
 	"slices"
 	"syscall"
 	"testing"
 
 	"github.com/hanwen/go-fuse/v2/fuse"
+
+	"github.com/values-conflict/go-rsyncfs"
 )
 
 // everything here is a real [rsyncfs.Client] talking to a real [rsyncfs.Server], with go-fuse's bridge in between where a kernel would be
@@ -360,5 +363,49 @@ func TestDirHandleLookupFallsBack(t *testing.T) {
 	}
 	if got := dials.Load() - before; got != 1 {
 		t.Errorf("made %d connections, want 1", got)
+	}
+}
+
+// missFS is a filesystem which has nothing, and says so the way a daemon of protocol 30 or older does: with an I/O error as well, which it reports of every name which is not there.
+type missFS struct{}
+
+func (missFS) Open(name string) (fs.File, error) {
+	if name == "." {
+		return nil, fs.ErrNotExist
+	}
+	return nil, &fs.PathError{Op: "open", Path: name, Err: errors.Join(fs.ErrNotExist, rsyncfs.ErrIncompleteList)}
+}
+
+// the kernel asks about names which are not there all day, so a daemon which calls every one of them incomplete must still be answered with "no such file"
+func TestLookupOfAMissingNameWhichTheDaemonCallsIncomplete(t *testing.T) {
+	h := newHarness(t, missFS{}, nil)
+	// "no such file" is told to go-fuse as ENOENT, and it passes that on as a negative entry, which is what the kernel may remember; an I/O error would be neither
+	if out, status := h.lookup(rootID, "nonesuch"); status != fuse.OK || out.NodeId != 0 {
+		t.Errorf("lookup = node %d, %v, want a negative entry", out.NodeId, status)
+	}
+}
+
+// and what is listed of a directory which came up short is still an I/O error, whatever else the daemon said of it
+func TestListingWhichTheDaemonCallsIncompleteAndMissing(t *testing.T) {
+	root, _ := newRoot(listingFS{err: errors.Join(fs.ErrNotExist, rsyncfs.ErrIncompleteList)}, nil)
+	d := &dirHandle{n: root}
+	if e, errno := d.Readdirent(nil); e != nil || errno != syscall.EIO {
+		t.Errorf("got %v, %v, want EIO at once", e, errno)
+	}
+}
+
+// a program divides by the block size and sizes a buffer by the length of a name, which go-fuse's zeros would not do
+func TestStatfs(t *testing.T) {
+	client, _ := newClient(t, testFS())
+	h := newHarness(t, client, nil)
+	var out fuse.StatfsOut
+	if status := h.raw.StatFs(nil, &fuse.InHeader{NodeId: rootID}, &out); status != fuse.OK {
+		t.Fatal(status)
+	}
+	if out.Bsize != 4096 || out.Frsize != 4096 || out.NameLen != 255 {
+		t.Errorf("bsize %d, frsize %d, namelen %d, want 4096, 4096, 255", out.Bsize, out.Frsize, out.NameLen)
+	}
+	if out.Blocks != 0 || out.Bfree != 0 || out.Bavail != 0 || out.Files != 0 {
+		t.Errorf("counts are %+v, want none: the protocol does not say", out)
 	}
 }

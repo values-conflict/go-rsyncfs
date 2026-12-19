@@ -73,8 +73,14 @@ type mount struct {
 
 // Mount mounts fsys, read-only, on the directory mountpoint and starts serving it.  The caller waits for it with [fuse.Server.Wait] and ends it with [fuse.Server.Unmount].
 //
+// The root is looked at first, so that a daemon which cannot be reached or refuses is an error here and not a mount which fails inside mount(2).
+//
 // With [Options.DirectMount] set, mount(2) is tried first, then fusermount, and a failure of both is both errors (go-fuse alone would say only the second).
 func Mount(mountpoint string, fsys fs.FS, opts *Options) (*fuse.Server, error) {
+	// a root which cannot be had is told here, as it is: found out inside mount(2) it is only "input/output error", and a mount may be left half made
+	if _, err := fs.Stat(fsys, "."); err != nil {
+		return nil, fmt.Errorf("root: %w", err)
+	}
 	if opts != nil && opts.DirectMount {
 		root, fsOpts := newRoot(fsys, opts)
 		fsOpts.DirectMountStrict = true

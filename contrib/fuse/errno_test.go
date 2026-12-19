@@ -27,7 +27,7 @@ func TestToErrno(t *testing.T) {
 		{"not allowed", fmt.Errorf("daemon said: %w", fs.ErrPermission), syscall.EACCES},
 		{"invalid", &fs.PathError{Op: "open", Path: "x", Err: fs.ErrInvalid}, syscall.EINVAL},
 		{"an incomplete list", &fs.PathError{Op: "readdir", Path: "x", Err: rsyncfs.ErrIncompleteList}, syscall.EIO},
-		{"not found, in an incomplete list", errors.Join(fs.ErrNotExist, rsyncfs.ErrIncompleteList), syscall.EIO},
+		{"not found, which the daemon also called incomplete", errors.Join(fs.ErrNotExist, rsyncfs.ErrIncompleteList), syscall.ENOENT},
 		{"a truncated stream", fmt.Errorf("read: %w", io.ErrUnexpectedEOF), syscall.EIO},
 		{"anything else", errors.New("checksum mismatch"), syscall.EIO},
 	}
@@ -58,5 +58,27 @@ func TestFailLogsOnlyWhatIsOtherwiseLost(t *testing.T) {
 	// no logger is not a panic
 	if got := (&mount{}).fail("read", "bad", errors.New("x")); got != syscall.EIO {
 		t.Errorf("got %v, want EIO", got)
+	}
+}
+
+// a listing is the case where "incomplete" is believed over "not found": the directory is there, and what is missing from it may only be what the daemon could not see
+func TestListErrno(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want syscall.Errno
+	}{
+		{"success", nil, 0},
+		{"an incomplete list", &fs.PathError{Op: "readdir", Path: "x", Err: rsyncfs.ErrIncompleteList}, syscall.EIO},
+		{"not found, which the daemon also called incomplete", errors.Join(fs.ErrNotExist, rsyncfs.ErrIncompleteList), syscall.EIO},
+		{"not allowed", &fs.PathError{Op: "readdir", Path: "x", Err: fs.ErrPermission}, syscall.EACCES},
+		{"not found", &fs.PathError{Op: "readdir", Path: "x", Err: fs.ErrNotExist}, syscall.ENOENT},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := listErrno(tt.err); got != tt.want {
+				t.Errorf("listErrno(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
