@@ -67,12 +67,21 @@ jobs:
           make -j"$(nproc)"
           ./rsync --version
 
-      # the timeout is the one upstream-ports.md gives for the full suite, which takes about seven minutes with the race detector
+      # the timeout is the one upstream-ports.md gives for the full suite, which takes about four minutes on four cores with the race detector
       - run: go test -race -timeout 15m ./...
 
   fuse:
     name: contrib/fuse
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    # the kernel is what is under test here, so it is each of the two newest Ubuntu images, on x64 and on arm64
+    strategy:
+      matrix:
+        runner:
+          - ubuntu-26.04
+          - ubuntu-24.04
+          - ubuntu-26.04-arm
+          - ubuntu-24.04-arm
+      fail-fast: false
     steps:
       - uses: tianon/actions/checkout/composite@HEAD
 
