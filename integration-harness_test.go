@@ -45,7 +45,8 @@ const (
 	testModule = "m"
 	testUser   = "alice"
 
-	processTimeout = 30 * time.Second
+	// processTimeout is how long a real client may take, scaled the way the other wall clock deadlines are (see race-on_test.go): a transfer of more than 2 GiB is the one which does not fit in it on a runner with a few cores
+	processTimeout = 30 * time.Second * raceSlowdown
 )
 
 func TestMain(m *testing.M) {
@@ -180,7 +181,9 @@ func runClient(t *testing.T, peer rsyncPeer, args []string, env ...string) (stri
 		args = append([]string{"--protocol=" + strconv.Itoa(peer.protocol)}, args...)
 	}
 	cmd := exec.CommandContext(ctx, peer.bin, args...)
-	cmd.Env = append(append(os.Environ(), "RSYNC_CONNECT_PROG='"+self+"'"), env...)
+	// the race detector sleeps for a second before a process exits (its atexit_sleep_ms), and each connection starts a copy of this binary, which is where most of the time of a test goes when it is built with -race: the copies have nothing left to report at their exit
+	race := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+	cmd.Env = append(append(os.Environ(), "RSYNC_CONNECT_PROG='"+self+"'", "GORACE="+race), env...)
 	cmd.Dir = t.TempDir() // a client which crashes leaves its core here rather than in the source tree
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
