@@ -52,6 +52,7 @@ jobs:
         run: |
           go mod tidy
           go -C contrib/fuse mod tidy
+      - run: git add --intent-to-add . # make sure untracked files trigger a diff too
       - run: git diff --exit-code
 
       - run: go vet ./...
