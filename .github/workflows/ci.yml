@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
     steps:
       # the submodule holds the upstream rsync which the integration tests run against, and the old static builds of it
-      - uses: tianon/actions/checkout@HEAD
+      - uses: tianon/actions/checkout/composite@HEAD
         with:
           submodules: true
 
@@ -73,7 +73,7 @@ jobs:
     name: contrib/fuse
     runs-on: ubuntu-latest
     steps:
-      - uses: tianon/actions/checkout@HEAD
+      - uses: tianon/actions/checkout/composite@HEAD
 
       - uses: tianon/actions/setup-go@HEAD
         with:
