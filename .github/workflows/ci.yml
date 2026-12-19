@@ -1,0 +1,93 @@
+name: GitHub CI
+
+on:
+  pull_request:
+  push:
+  schedule:
+    # nothing here changes when a new Go, the runner image, or fuse3 does, so this is how the week's changes to those get noticed
+    - cron: 41 9 * * 3
+      timezone: America/Los_Angeles   # ~9:41am PT
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: 'bash -Eeuo pipefail -x {0}'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+
+  test:
+    name: go test
+    runs-on: ubuntu-latest
+    # the library is for anyone's Go, so it is tried on the newest two and on the oldest the module allows
+    strategy:
+      matrix:
+        go:
+          - stable
+          - oldstable
+          - go.mod
+      fail-fast: false
+    steps:
+      # the submodule holds the upstream rsync which the integration tests run against, and the old static builds of it
+      - uses: tianon/actions/checkout@HEAD
+        with:
+          submodules: true
+
+      - uses: tianon/actions/setup-go@HEAD
+        with:
+          go-version-file: ${{ matrix.go == 'go.mod' && matrix.go || '' }}
+          go-version:      ${{ matrix.go != 'go.mod' && matrix.go || '' }}
+
+      - run: gofmt -s -w .
+      - run: git diff --exit-code
+
+      # contrib/fuse is a module of its own
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          go -C contrib/fuse mod tidy
+      - run: git diff --exit-code
+
+      - run: go vet ./...
+
+      # the recipe is the one in upstream-ports.md, with OpenSSL left in so that the tests which need the SHA digests run instead of skipping
+      - name: build .upstream/rsync
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake gawk libssl-dev
+          cd .upstream
+          ./configure --disable-md2man --disable-xxhash --disable-zstd --disable-lz4 --disable-idn
+          make -j"$(nproc)"
+          ./rsync --version
+
+      # the timeout is the one upstream-ports.md gives for the full suite, which takes about seven minutes with the race detector
+      - run: go test -race -timeout 15m ./...
+
+  fuse:
+    name: contrib/fuse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: tianon/actions/checkout@HEAD
+
+      - uses: tianon/actions/setup-go@HEAD
+        with:
+          go-version-file: contrib/fuse/go.mod
+
+      - run: go -C contrib/fuse vet ./...
+
+      - name: install fuse3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fuse3
+
+      # TestMount skips without a /dev/fuse and a fusermount to mount with, which here would be a job which passes without having tested what it is for
+      - name: go -C contrib/fuse test -race -v ./...
+        env:
+          RSYNCFUSE_REQUIRE_MOUNT: 1
+        run: go -C contrib/fuse test -race -v ./...

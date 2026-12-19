@@ -42,7 +42,7 @@ A single `*Client` or `*Server` instance should be reusable across multiple oper
 
 ## Filesystem Invariants
 
-A `Client` has to work as the backing store of anything which expects a filesystem, a FUSE adapter included: its operations arrive one at a time or concurrently, in any order, and the only things to open or close are files.  So:
+A `Client` has to work as the backing store of anything which expects a filesystem, a FUSE adapter included (`contrib/fuse` is one, and holds the library to this): its operations arrive one at a time or concurrently, in any order, and the only things to open or close are files.  So:
 
 - every `io/fs` operation stands alone, needing nothing called before it and nothing after, and a `Client` is safe for concurrent use
 - there is no state to keep between operations, so a caller which wants one has to ask for it: anything with a lifecycle (a snapshot of a tree, a streaming transfer) is opt-in and added to the plain `fs.FS` behaviour, never in its place
@@ -159,6 +159,8 @@ Code should generally be organized into small files as much as is reasonable. If
 Packages like `github.com/gokrazy/rsync` *can* be considered as dependencies, but only if they truly meet the need and provide primitives necessary to implement a filesystem.  Do not add dependencies for convenience alone -- standard library first.
 
 When exploring this, that repository's README contains a list of other potential (Go-based) libraries to consider.
+
+Anything which needs a dependency of its own to be useful (a FUSE binding, say) lives under `contrib/` as a module of its own, so that the library's `go.mod` stays as short as the library needs.  `contrib/fuse` is the first: it mounts a `Client` through go-fuse.
 
 ## Testing Strategy
 

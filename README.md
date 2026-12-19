@@ -33,6 +33,7 @@ Testing is trivial: `rsyncfs.BufPipe()` connects a `Client` directly to a `Serve
 - root package `rsyncfs` -- `Client` and `Server`, the transport-agnostic API
 - `protocol` -- wire protocol: greeting exchange, authentication, file list encoding, delta stream
 - `protocol/mux` -- rsync's multiplexed I/O framing
+- `contrib/fuse` -- a module of its own (so the library gains no dependency) which mounts a `Client` through FUSE, with an `rsyncfs` command to go with it
 
 ## Status
 

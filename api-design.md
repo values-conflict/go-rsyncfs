@@ -49,6 +49,8 @@ protocol/                  -- low-level wire protocol (independently reusable)
 
 protocol/mux/              -- multiplexed I/O framing (standalone library)
   mux.go                   -- Reader, Writer, message codes
+
+contrib/fuse/              -- a module of its own: mounts any fs.FS (a Client, mainly) read-only through FUSE, with an rsyncfs command
 ```
 
 The `protocol/` package implements every low-level wire format detail so that the root `rsyncfs/` package is just protocol orchestration plus `io/fs.FS` mapping.  The `protocol/` and `protocol/mux/` packages are usable independently by other rsync-shaped tools (batch-mode sync, rsync-over-custom-transport, protocol analysis, etc).
