@@ -22,6 +22,9 @@ const DefaultMaxListMemory = 512 << 20
 // entryOverhead is what an entry takes besides its name and link target: the [protocol.FlistEntry], and its share of the slices and maps around it.
 const entryOverhead = 256
 
+// maxClosingBytes is how much a daemon may say between an empty file list and its hangup before the [Client] stops listening: a few log messages, where a daemon does not choose how much a Client reads.
+const maxClosingBytes = 64 << 10
+
 var errListTooLarge = errors.New("the daemon's file list is larger than Client.MaxListMemory allows")
 
 // list asks the daemon for q, in a connection of its own, and returns the entries having checked that they are what was asked for.  incomplete is non-nil when some entries may be missing.
@@ -109,12 +112,7 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 		}
 	}
 
-	// protocol 30 without a safe file list reports I/O errors in a message which follows the list; with an empty list nothing else will be read, and the daemon is on its way out, so wait for it
-	if len(entries) == 0 && s.version == 30 && s.compatFlags&protocol.CompatSafeFlist == 0 {
-		_, _ = io.Copy(io.Discard, s.in) // ends at the hangup; only the messages on the way are of interest
-	}
-
-	ioError := fr.IOError() | int(s.mr.IOError())&protocol.IOERRValidMask
+	ioError := fr.IOError()
 	if s.version < 30 {
 		trailer, err := protocol.ReadInt32(s.in)
 		if err != nil {
@@ -122,6 +120,13 @@ func (s *session) readList(q query) (entries []*protocol.FlistEntry, incomplete,
 		}
 		ioError |= int(trailer) & protocol.IOERRValidMask
 	}
+	// with an empty list nothing else will be asked, and the daemon is on its way out, so wait for it to end rather than hanging up on it
+	// - a release as old as 2.6.0 which found I/O errors (a name which does not exist, say) ends by complaining to us, and if we have hung up it cannot, so it ends with RERR_STREAMIO in place of its own status
+	// - protocol 30 without a safe file list reports its I/O errors in a message which follows the list
+	if s.listed == 0 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(s.in, maxClosingBytes)) // ends at the hangup; only the messages on the way are of interest
+	}
+	ioError |= int(s.mr.IOError()) & protocol.IOERRValidMask
 	switch {
 	case ioError != 0:
 		incomplete = s.mr.WithXferDiags(ErrIncompleteList)

@@ -822,6 +822,12 @@ Without hard link preservation `XMIT_HLINKED` has no effect on the layout.
 
 The `NDX_DONE` marker is NOT part of the file list; it is sent separately by the generator during the selector protocol.
 
+**After an empty list:** a sender which has no entries does not wait for selectors, and exits at once (`.upstream/main.c:997-1001`, `if (!flist || flist->used == 0) { ... exit_cleanup(0); }`), so no phase exchange, statistics, or goodbye follow, and the daemon reads nothing more from the receiver.  I/O errors, such as a requested name which does not exist, turn that exit into `RERR_PARTIAL` (23), and the eras differ in what the peer is then told:
+- **3.x:** no complaint.  The exit was asked for with code 0, which marks it as the end of the run (`.upstream/cleanup.c:119-122`, `if (am_server && code == 0) am_server = 2;`), and `log_exit()` leaves out its message for such an exit (`.upstream/log.c:1035`, `if (code != 0 && am_server != 2) {`).  From protocol 31 a `MSG_ERROR_EXIT` carrying the code is sent (`.upstream/cleanup.c:245-251`, `if (protocol_version >= 31 || am_receiver) { ... send_msg_int(MSG_ERROR_EXIT, exit_code);`), and a write which fails on the way out cannot change the status, since a recursive `_exit_cleanup()` keeps the first code it was given (`.upstream/cleanup.c:113`, `if (!exit_code) { /* Preserve first error exit info when recursing. */`).
+- **2.6.x:** an `rsync error: ... (code 23)` message in a log frame after the list (`.upstream/log.c` v2.6.0, `log_exit()`).  A peer which has already hung up makes that write fail, and the daemon then ends with `RERR_STREAMIO` (12) in place of 23 (`.upstream/io.c` v2.6.0, `writefd_unbuffered()`, `exit_cleanup(RERR_STREAMIO)` for a write which returns 0 or less).
+
+So a receiver which means to leave a daemon with its own exit status reads to the end of the connection after an empty list (and the id lists and io_error trailer which belong to it), instead of closing it at the last byte of the list.  What it reads on the way is only log frames.
+
 ### Step 11: Phase exchange (binary)
 
 **Direction:** Bidirectional (generator ↔ daemon on daemon socket, receiver ↔ generator on internal pipe)
