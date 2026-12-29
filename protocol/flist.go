@@ -60,7 +60,7 @@ func carriesRdev(mode uint32, version int, devices, specials bool) bool {
 
 // flistChecksumLen is the number of bytes of each always_checksum value in a file list: the whole of a digest of the negotiated type, except that below protocol 21 (CSUM_MD4_ARCHAIC) the list carries only two bytes.
 //
-// Source: .upstream/checksum.c:240, `return flist_csum ? 2 : MD4_DIGEST_LEN;`.
+// Source: .upstream/checksum.c:258, `return flist_csum ? 2 : MD4_DIGEST_LEN;`.
 func flistChecksumLen(version int, digest string) int {
 	switch {
 	case version < 21:

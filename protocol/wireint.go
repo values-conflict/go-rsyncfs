@@ -14,7 +14,7 @@ var errNdxOverflow = errors.New("file list index overflows a signed 32-bit integ
 
 // Lookup table for variable-length integer decoding.
 // Indexed by first_byte / 4, returns the number of extra bytes to read.
-// Source: .upstream/io.c:167
+// Source: .upstream/io.c:173
 var intByteExtra = [64]byte{
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // (00 - 3F)/4
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // (40 - 7F)/4

@@ -13,7 +13,7 @@ import (
 
 // Checksum1 computes the rsync rolling checksum (Adler-32-inspired), returning s1 in the low 16 bits and s2 in the high 16 bits.  Bytes are summed as *signed* values, and CHAR_OFFSET is 0 upstream, so no offset is added.
 //
-// Source: .upstream/checksum.c:303-318, `uint32 get_checksum1(char *buf1, int32 len) ... }`.
+// Source: .upstream/checksum.c:342-389, `uint32 get_checksum1(char *buf1, int32 len) ... }`.
 func Checksum1(data []byte) uint32 {
 	var s1, s2 uint32
 	for _, b := range data {
@@ -123,7 +123,7 @@ type SumHead struct {
 // WriteSumHead writes the SumHead to w in wire format.
 // For proto >= 27, all four fields are written (16 bytes).
 // For proto < 27, s2length is omitted (12 bytes: count, blength, remainder).
-// Source: .upstream/io.c:2302, `void write_sum_head(int f, struct sum_struct *sum)`.
+// Source: .upstream/io.c:2430, `void write_sum_head(int f, struct sum_struct *sum)`.
 func WriteSumHead(w io.Writer, sh SumHead, version int) error {
 	var b [16]byte
 	binary.LittleEndian.PutUint32(b[0:4], uint32(sh.Count))
@@ -150,7 +150,7 @@ func maxBlockLength(version int) int32 {
 
 // MaxStrongHashLength bounds a peer-supplied s2length.  Upstream accepts up to the length of the negotiated digest, but its generator never asks for more than this (upstream SUM_LENGTH).
 //
-// Source: .upstream/generator.c:748, `int max_s2length = MIN(SUM_LENGTH, xfer_sum_len);`.
+// Source: .upstream/generator.c:802, `int max_s2length = MIN(SUM_LENGTH, xfer_sum_len);`.
 const MaxStrongHashLength = 16
 
 // ReadSumHead reads a SumHead from r in wire format, rejecting out-of-range values the way upstream read_sum_head does before any of them are used (a malicious peer's sum struct must fail the connection with a clean error, not corrupt a downstream allocation or hash search).
@@ -158,7 +158,7 @@ const MaxStrongHashLength = 16
 // For proto >= 27, reads all four fields (16 bytes).
 // For proto < 27, reads count, blength, remainder (12 bytes); s2length is set to 0.
 //
-// Source: .upstream/io.c:2240, `void read_sum_head(int f, struct sum_struct *sum)`.
+// Source: .upstream/io.c:2368, `void read_sum_head(int f, struct sum_struct *sum)`.
 func ReadSumHead(r io.Reader, version int) (SumHead, error) {
 	var b [16]byte
 	n := 12

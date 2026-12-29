@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test hashsearch-dup-chain_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/checksum-duplicate-chains.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: duplicate-chain handling in hash_search() (match.c, https://github.com/RsyncProject/rsync/issues/1115).  When one weak checksum covers thousands of *identical* basis blocks, every offset that weak-collides would otherwise re-walk the whole duplicate run (bounded only by MAX_CHAIN_LEN, so a valid block buried behind more than 1024 duplicates would never be found and its data would go out literal).  The 3.5.2 fix unlinks, during the walk, any candidate whose strong digest is identical to the one that just failed (last_false_sum2): the duplicates fall out of the chain on the first collision and the buried valid blocks become reachable with bounded false alarms.
@@ -167,7 +167,7 @@ func runDupChainTransfer(t *testing.T, src, blocks []byte, options ...string) ([
 	return rebuilt, fileSum, seed, matchBytes, litBytes
 }
 
-func TestUpstream_HashsearchDupChain(t *testing.T) {
+func TestUpstream_ChecksumDuplicateChains(t *testing.T) {
 	// block types: four perturbation offsets all share the fill's weak checksum but have distinct strong digests
 	a, b := dupBlock(0, 100), dupBlock(4, 100)
 	if got, want := protocol.Checksum1(a), protocol.Checksum1(b); got != want {
@@ -223,8 +223,8 @@ func TestUpstream_HashsearchDupChain(t *testing.T) {
 	}
 }
 
-// TestUpstream_HashsearchDupChainInPlace covers the two --inplace cases: a block which sits at the same offset in both files is pinned there (SUMFLG_SAME_OFFSET) and stays reachable, and its surplus duplicates are unlinked.
-func TestUpstream_HashsearchDupChainInPlace(t *testing.T) {
+// TestUpstream_ChecksumDuplicateChainsInPlace covers the two --inplace cases: a block which sits at the same offset in both files is pinned there (SUMFLG_SAME_OFFSET) and stays reachable, and its surplus duplicates are unlinked.
+func TestUpstream_ChecksumDuplicateChainsInPlace(t *testing.T) {
 	a, b, d := dupBlock(0, 100), dupBlock(4, 100), dupBlock(8, 100)
 	x, y := bytes.Repeat([]byte{88}, dupChainBlock), bytes.Repeat([]byte{69}, dupChainBlock)
 	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }

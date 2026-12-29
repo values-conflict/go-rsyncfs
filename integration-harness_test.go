@@ -33,6 +33,8 @@ const (
 	serveFailEnv     = "RSYNCFS_TEST_SERVE_FAIL"     // a file which the server fails to read to the end
 	serveDigestEnv   = "RSYNCFS_TEST_SERVE_DIGEST"   // the auth digest the server insists on
 	serveVanishEnv   = "RSYNCFS_TEST_SERVE_VANISH"   // a file which is listed but gone by the time it is opened
+	serveGoneEnv     = "RSYNCFS_TEST_SERVE_GONE"     // a file or directory which is listed but gone once the first file is opened
+	serveOpenEnv     = "RSYNCFS_TEST_SERVE_OPEN"     // a file which is listed but opens as something else (see unopenableFromSpec)
 	serveBlockEnv    = "RSYNCFS_TEST_SERVE_MAXBLOCK" // the longest block length the server takes
 	serveOfferEnv    = "RSYNCFS_TEST_SERVE_OFFER"    // the one auth digest the server offers
 	// bridgeDaemonEnv and bridgeConfigEnv switch the test binary into a bridge to a real daemon
@@ -90,6 +92,15 @@ func serveOne(conn io.ReadWriter, dir, password string) error {
 	}
 	if name := os.Getenv(serveVanishEnv); name != "" {
 		mod.FS = vanishingFS{FS: mod.FS, name: name}
+	}
+	if name := os.Getenv(serveGoneEnv); name != "" {
+		mod.FS = newDepartingFS(mod.FS, name)
+	}
+	if spec := os.Getenv(serveOpenEnv); spec != "" {
+		var err error
+		if mod.FS, err = unopenableFromSpec(mod.FS, spec); err != nil {
+			return err
+		}
 	}
 	if password != "" {
 		mod.AuthCallback = testAuthCallback(password)
@@ -336,7 +347,7 @@ func sha(data []byte) []byte {
 	return sum[:8]
 }
 
-// daemonProtoVersion is the protocol version each pinned old_versions binary advertises, from .upstream/old_versions/README.md.  The key is the binary's base name.  The pinned builds have a fixed, documented protocol; the bare "rsync" (the .upstream build or an rsync found on PATH) is not pinned, so its advertised protocol is read from its own `--version` output (see daemonProtoVersionFor) instead of being listed here.
+// daemonProtoVersion is the protocol version each pinned old_versions binary advertises, from .upstream/old_versions/binaries.json.  The key is the binary's base name.  The pinned builds have a fixed, documented protocol; the bare "rsync" (the .upstream build or an rsync found on PATH) is not pinned, so its advertised protocol is read from its own `--version` output (see daemonProtoVersionFor) instead of being listed here.
 var daemonProtoVersion = map[string]int{
 	"rsync_2.6.0": 27,
 	"rsync_3.0.0": 30,
@@ -347,6 +358,12 @@ var daemonProtoVersion = map[string]int{
 	"rsync_3.3.0": 31,
 	"rsync_3.4.0": 32,
 	"rsync_3.4.1": 32,
+	"rsync_3.4.2": 32,
+	"rsync_3.4.3": 32,
+	"rsync_3.4.4": 32,
+	"rsync_3.5.0": 32,
+	"rsync_3.5.1": 33,
+	"rsync_3.5.2": 33,
 }
 
 // daemonProtoVersionFor returns the protocol version the daemon at binPath advertises in its greeting -- the value the client negotiates down to when its own maximum is higher.  Pinned old_versions builds carry a documented protocol; any other binary (the bare "rsync") reports its own via `rsync --version`, whose first line reads "... protocol version N".  The second return value is false when the version cannot be determined.

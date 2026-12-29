@@ -112,7 +112,7 @@ func (st *transferState) addSource(name string, contents bool) error {
 	}
 	if err != nil {
 		if st.req.ignoreMissing && errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return st.ignoreMissing(name, contents, err)
 		}
 		return st.fail("link_stat", name, err)
 	}
@@ -135,6 +135,25 @@ func (st *transferState) addSource(name string, contents bool) error {
 		prefix = listed + "/"
 	}
 	return st.addContents(source, prefix)
+}
+
+// ignoreMissing handles a requested name which is not there, when the client asked for those to be ignored (--ignore-missing-args).  Upstream skips a missing name only where the directory it would be in can be entered, and a name in one which cannot is a failure to change into that directory (send_file_list and change_pathname), so that is what is reported, with an I/O error as upstream does.
+func (st *transferState) ignoreMissing(name string, contents bool, missing error) error {
+	dir, err := name, missing // an argument which ends in a slash names the directory to enter
+	if !contents {
+		dir = path.Dir(name)
+		_, info, dirErr := resolve(st.mod.FS, dir, true)
+		switch {
+		case dirErr == nil && info.IsDir():
+			return nil
+		case dirErr == nil:
+			err = errors.New("not a directory")
+		default:
+			err = dirErr
+		}
+	}
+	st.ioError |= protocol.IOERRGeneral
+	return st.fail("change_dir", dir, err)
 }
 
 // addContents lists the contents of the directory at dir, and below it when recursing.

@@ -83,6 +83,8 @@ func wireModeToFS(mode uint32) fs.FileMode {
 		m |= fs.ModeNamedPipe
 	case 0o140000: // S_IFSOCK
 		m |= fs.ModeSocket
+	case 0o150000, 0o160000: // a Solaris door, or an event port or BSD whiteout: no type of io/fs
+		m |= fs.ModeIrregular
 	}
 	return m
 }

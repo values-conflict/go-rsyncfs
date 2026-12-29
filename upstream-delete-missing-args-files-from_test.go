@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test delete-missing-args-files-from_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test transfer/delete-missing-args-files-from.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: with --delete-missing-args, a name which is missing on the sender is sent as a file list entry with a mode of 0, the generator's signal to delete it at the receiver.  A check added to recv_file_entry() for modes which are none of the file types refused that one too, so the receiver gave up on the whole transfer with "invalid file mode" before any deleting was done.  The fix lets the mode 0 through and keeps refusing the rest.

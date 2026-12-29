@@ -9,3 +9,8 @@
 
 - `os.Root` cannot serve names below a directory which can be searched but not read, since Go opens each parent for reading rather than with `O_PATH` (https://go.dev/issue/81605, with a change open to fix it in https://go.dev/cl/838745)
   - once a Go release fixes it, drop the notes about it from `api-design.md` and `ServerModule.FS`, and raise the Go version in `go.mod`
+
+- end a connection which failed the way upstream's daemon does: from protocol 31 it sends `MSG_ERROR_EXIT` with its status and then reads until the client hangs up (`.upstream/cleanup.c:262-276`, `noop_io_until_death()`), where the `Server` does that only when it refuses a request, and otherwise just closes
+  - a real 3.5.3 client then sometimes exits with 12 (a stream error) where it would have given the status of the failure: measured on the `invalid packet at end of run` which the hard-link redo of clients older than 3.5.3 provokes, about one run in twenty against the `Server` and one in two hundred against a real daemon
+  - `noop_io_until_death()` stops waiting after a timeout of its own (60 seconds, if none was set), which the `Server` has no place to set, so the bound would be the deadline of the caller's transport
+  - found while porting `hard-links-open-error`, whose real-client comparison therefore only runs the 3.5.3 build

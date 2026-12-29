@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test change-vanish_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test transfer/change-vanish.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a source file which is deleted between the building of the file list and the sending of its data.  rsync's documented behaviour is to say that the file has vanished and carry on, not to abort the run, and to exit with its own status (24) once everything else has gone through.  The test paces the transfer with a bandwidth limit to make the window wide.

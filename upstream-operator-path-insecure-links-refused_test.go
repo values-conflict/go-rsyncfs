@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test operator-path-insecure-links-refused_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test path/operator-path-insecure-links-refused.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: --insecure-links is an opt-out of the daemon's symbolic link confinement which only its operator has, as the "insecure links" setting of a module.  A client must never be able to switch it off, so a client which sends it (as a real one can, with --remote-option) is refused outright and the connection ends.

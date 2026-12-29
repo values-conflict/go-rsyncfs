@@ -174,7 +174,7 @@ Skipped with `go test -short` or when `rsync` binaries are missing:
 
 - **Client integration**: start `rsync --daemon`, connect our Client to it, verify filesystem operations match expectations
 - **Server integration**: start our Server behind a stream, drive it with the real `rsync` client binary, verify transfers work correctly
-- **Multi-version integration**: use the `.upstream/old_versions/` folder full of old `rsync_X.Y.Z` binaries (covering protocol versions 27–32) to verify protocol compatibility across the full supported version range
+- **Multi-version integration**: use the `.upstream/old_versions/` folder full of old `rsync_X.Y.Z` binaries (covering protocol versions 27–33) to verify protocol compatibility across the full supported version range
 
 ### Process Management Requirements
 

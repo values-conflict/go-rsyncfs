@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test malicious-server-partial-basis-symlink-overwrite_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Skipped port: upstream testsuite test protocol/malicious-server-partial-basis-symlink-overwrite.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // The upstream test: a protocol 30 server controls the basis-type byte in its answer to a pulling receiver, and a receiver which updates a partial file in place trusted the whole relative --partial-dir path it was then told of, though its components are the server's to name.  A symbolic link which the server had planted in the destination redirected the open of the basis, and the output, to a file of the client's outside it.

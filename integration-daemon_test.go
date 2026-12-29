@@ -8,14 +8,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+// stream is our end of the socket a daemon is given: a Unix one, or a TCP one for the release which will not take a Unix one (see [inetdSockets]).
+type stream interface {
+	net.Conn
+	CloseWrite() error
+}
+
 // daemonConn is a connection to a real rsync daemon process.
 type daemonConn struct {
-	*net.UnixConn
+	stream
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
 	once   sync.Once
@@ -25,8 +32,8 @@ type daemonConn struct {
 // Close hangs up on the daemon and reaps it.
 func (c *daemonConn) Close() error {
 	c.once.Do(func() {
-		_ = c.UnixConn.Close() // the daemon may already be gone
-		c.exit = c.cmd.Wait()  // most tests leave the status alone, since failures show up as protocol errors
+		_ = c.stream.Close()  // the daemon may already be gone
+		c.exit = c.cmd.Wait() // most tests leave the status alone, since failures show up as protocol errors
 		c.cancel()
 	})
 	return nil
@@ -69,28 +76,7 @@ func socketDaemonConns(t *testing.T, rsyncBin, config string) (func(string) (io.
 
 // startDaemon starts a daemon process serving one connection, handing it an accepted socket as its standard input.  rsync recognizes that as being run by inetd, so it behaves exactly like a listening daemon, with no ports involved.  Two lookalikes are *not* equivalent: "rsync --server --daemon" over pipes is the remote shell flavor, which sends its error messages to stderr instead of to the client, and current rsync does not accept an unnamed socket pair as an inetd socket.
 func startDaemon(ctx context.Context, rsyncBin, config string) (*daemonConn, error) {
-	// not t.TempDir, whose long paths overflow the socket address
-	dir, err := os.MkdirTemp("", "rsyncfs")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	addr := &net.UnixAddr{Name: filepath.Join(dir, "daemon"), Net: "unix"}
-	l, err := net.ListenUnix("unix", addr)
-	if err != nil {
-		return nil, err
-	}
-	defer l.Close()
-	ours, err := net.DialUnix("unix", nil, addr)
-	if err != nil {
-		return nil, err
-	}
-	accepted, err := l.AcceptUnix()
-	if err != nil {
-		return nil, err
-	}
-	defer accepted.Close()
-	theirs, err := accepted.File()
+	ours, theirs, err := inetdSockets(rsyncBin)
 	if err != nil {
 		return nil, err
 	}
@@ -101,14 +87,87 @@ func startDaemon(ctx context.Context, rsyncBin, config string) (*daemonConn, err
 	cmd.Stdin = theirs
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
+		_ = ours.Close()
 		return nil, err
 	}
-	c := &daemonConn{UnixConn: ours, cmd: cmd, cancel: func() {}}
+	c := &daemonConn{stream: ours, cmd: cmd, cancel: func() {}}
 	if err := ours.SetDeadline(time.Now().Add(processTimeout)); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+// unixInetd caches [takesUnixInetd] by binary.
+var unixInetd sync.Map
+
+// takesUnixInetd reports whether a daemon takes a Unix socket as the inetd socket it is started on.  Every release does but 3.5.1, whose check wants an IP peer (`is_inetd_socket()` in clientserver.c), which 3.5.2 widened to a Unix socket with a name.  A daemon which does not take it is no inetd daemon but a listening one, and so never answers.
+func takesUnixInetd(rsyncBin string) bool {
+	if v, ok := unixInetd.Load(rsyncBin); ok {
+		return v.(bool)
+	}
+	out, _ := exec.Command(rsyncBin, "--version").Output()
+	first, _, _ := strings.Cut(string(out), "\n")
+	fields := strings.Fields(first) // "rsync  version 3.5.1  protocol version 33"
+	takes := len(fields) < 3 || (fields[2] != "3.5.1" && !strings.HasPrefix(fields[2], "3.5.1-"))
+	unixInetd.Store(rsyncBin, takes)
+	return takes
+}
+
+// inetdSockets returns a connected pair of stream sockets: ours, and theirs, the file which becomes the daemon's standard input.  They are a Unix pair wherever the daemon takes one, so that no port is bound, and otherwise a loopback TCP pair, on a port which only lives until it has accepted the one connection.
+func inetdSockets(rsyncBin string) (ours stream, theirs *os.File, err error) {
+	if !takesUnixInetd(rsyncBin) {
+		l, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			return nil, nil, err
+		}
+		defer l.Close()
+		c, err := net.DialTCP("tcp", nil, l.Addr().(*net.TCPAddr))
+		if err != nil {
+			return nil, nil, err
+		}
+		accepted, err := l.AcceptTCP()
+		if err != nil {
+			_ = c.Close()
+			return nil, nil, err
+		}
+		defer accepted.Close()
+		f, err := accepted.File()
+		if err != nil {
+			_ = c.Close()
+			return nil, nil, err
+		}
+		return c, f, nil
+	}
+
+	// not t.TempDir, whose long paths overflow the socket address
+	dir, err := os.MkdirTemp("", "rsyncfs")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(dir)
+	addr := &net.UnixAddr{Name: filepath.Join(dir, "daemon"), Net: "unix"}
+	l, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer l.Close()
+	c, err := net.DialUnix("unix", nil, addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	accepted, err := l.AcceptUnix()
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	defer accepted.Close()
+	f, err := accepted.File()
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	return c, f, nil
 }
 
 // bridgeDaemon connects client to a fresh daemon until the daemon hangs up, so that a real client can reach it through "RSYNC_CONNECT_PROG".

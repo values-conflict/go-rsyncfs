@@ -6,7 +6,7 @@ import (
 )
 
 // deltaChunkSize is the maximum literal data size per token in the simple (non-compressing) delta stream.  Matches upstream CHUNK_SIZE.
-// Source: .upstream/rsync.h:159, `#define CHUNK_SIZE (32*1024)`.
+// Source: .upstream/rsync.h:161, `#define CHUNK_SIZE (32*1024)`.
 const deltaChunkSize = 32 * 1024
 
 // DeltaWriter sends delta tokens one at a time using the simple (non-compressing) wire format.  This matches upstream's simple_send_token() when do_compression == CPRES_NONE.

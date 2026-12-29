@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test daemon-argv-limit_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test daemon/daemon-argv-limit.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a daemon reads the client's arguments, up to the empty one which ends them, into an array of a fixed size.  A client which sent seventeen thousand of them, which no honest one has reason to, once ran the daemon past the end of it.  The test is a raw client which does that and looks to see that the daemon is still there to be talked to.

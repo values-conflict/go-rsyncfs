@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test secure-relpath-validation_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test path/secure-relpath-validation.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: the check at the front of secure_relative_open() refused "../foo" and "foo/../bar" but not a bare "..", "subdir/..", or other names with a ".." among the components once split at the slashes.  Where the kernel confines a name (RESOLVE_BENEATH) that does not matter, and where it does not (a descent by components with O_NOFOLLOW, on the platforms without) it let a name climb out.  The helper in the test feeds each such name in and wants EINVAL, the answer of the check and not of the kernel.

@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test match-want-i-nolen_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/checksum-header-bounds.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: hash_search() (match.c) prefers the block which follows on from the last match, so that matches stay adjacent, and the check which does that (check_want_i) substituted that block after the weak and strong sums had matched without checking that its length was the window's, as the main chain loop and the aligned-block path do.  A hostile generator forges a sum head for a one byte file: two blocks, a block length of two and a remainder of one, a strong sum length of zero (so that the strong sums compare equal), and the file's own weak sum for both.  Block 1 (one byte) matches at offset 0, and the substitution trades it for block 0 (two bytes), after which the offset runs past the end of the file and map_ptr() returns NULL.
@@ -16,7 +16,7 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-func TestUpstream_MatchWantINoLen(t *testing.T) {
+func TestUpstream_ChecksumHeaderBounds(t *testing.T) {
 	t.Parallel()
 	src := []byte("x")
 	// what the client really holds: blocks of two bytes and the remainder, of which the generator vouches for the first with the weak sum of the source

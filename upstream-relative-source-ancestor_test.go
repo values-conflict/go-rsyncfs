@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test relative-source-ancestor_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test path/relative-source-ancestor.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: the confined path walk for a source argument refused symbolic links which it should follow -- the directory the operator named through a link, whether the link is the last component or an ancestor -- while it must still refuse one which leads out of the confining root.

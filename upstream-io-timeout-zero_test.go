@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test msg-io-timeout-zero_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2"), and the wire half of msg-io-timeout-overflow_test.py.
+// Port of the upstream testsuite test protocol/io-timeout-zero.py (upstream rsync @ d22a46ce, "Release 3.5.3"), and the wire half of protocol/io-timeout-bounds.py.
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream tests catch: MSG_IO_TIMEOUT lets a daemon ask a client to adopt a shorter I/O timeout than its own.  A server which sent a timeout of 0 used to switch the client's --timeout off, after which it could hold the client for ever, and one which sent a value near INT_MAX overflowed the arithmetic on it into a busy loop.  Both are the client acting on a number from its peer without a look at it.
@@ -18,7 +18,7 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol/mux"
 )
 
-func TestUpstream_MsgIoTimeoutZero(t *testing.T) {
+func TestUpstream_IoTimeoutZero(t *testing.T) {
 	t.Parallel()
 	var wire bytes.Buffer
 	w := mux.NewWriter(&wire)

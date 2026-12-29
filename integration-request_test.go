@@ -161,6 +161,8 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 	}
 	root := []string{""}
 	old := []string{"rsync_2.6.0"} // predates the option, or naming several rsync:// sources
+	// predate --ignore-missing-args and --old-dirs, which both came with 3.1.0
+	before31 := []string{"rsync_2.6.0", "rsync_3.0.0"}
 	requests := []request{
 		{name: "archive", options: []string{"-a"}, paths: root},
 		{name: "directory contents", options: []string{"-a"}, paths: []string{"sub/"}},
@@ -183,12 +185,20 @@ func TestIntegration_RsyncClientRequests(t *testing.T) {
 		{name: "missing among present", options: []string{"-a"}, paths: []string{"nope", "hello.txt"}, exit: 23},
 		// quoted in the complaint, the name is longer than a client reads, and a daemon cuts the message short; rsync 2.6.0 hangs on an argument this long even against the real daemon
 		{name: "missing path with a very long name", options: []string{"-a"}, paths: []string{strings.Repeat("\x01", 1500)}, exit: 23, cannot: old},
+		// with --ignore-missing-args a name which is missing from a directory which is there is skipped without a word, and one which is missing from a directory which is not (or is a directory which is not) is the failure to change into that directory, for which the daemon gives 23 and goes on to the next name
+		{name: "ignored missing path", options: []string{"-a", "--ignore-missing-args"}, paths: []string{"nope", "hello.txt"}, cannot: before31},
+		{name: "ignored missing path in a directory", options: []string{"-a", "--ignore-missing-args"}, paths: []string{"sub/nope", "hello.txt"}, cannot: before31},
+		{name: "ignored missing path in a missing directory", options: []string{"-a", "--ignore-missing-args"}, paths: []string{"nope/inner.txt", "hello.txt"}, exit: 23, cannot: before31},
+		{name: "ignored missing directory", options: []string{"-a", "--ignore-missing-args"}, paths: []string{"nope/", "hello.txt"}, exit: 23, cannot: before31},
+		{name: "ignored missing path alone", options: []string{"-a", "--ignore-missing-args"}, paths: []string{"nope"}, cannot: before31},
 		{name: "path through a link", options: []string{"-a"}, paths: []string{"dirlink/inner.txt"}},
 		{name: "link to a directory", options: []string{"-a"}, paths: []string{"dirlink"}},
 		{name: "contents through a link", options: []string{"-a"}, paths: []string{"dirlink/"}},
 		{name: "path above the module", options: []string{"-a"}, paths: []string{"../../sub/inner.txt"}},
 		{name: "no recursion", options: []string{"-t"}, paths: root},
 		{name: "directories without recursion", options: []string{"-dt"}, paths: root, cannot: old},
+		// asks for recursion together with the rule "- /*/*", which is how clients before -d listed one level
+		{name: "old-style directories", options: []string{"--old-dirs", "-t"}, paths: root, cannot: before31},
 		{name: "recursion only", options: []string{"-r"}, paths: root},
 		{name: "recursion and times", options: []string{"-rt"}, paths: root},
 		{name: "links without owners", options: []string{"-rlpt"}, paths: root},

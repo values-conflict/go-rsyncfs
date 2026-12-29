@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test hashsearch-collision-skip_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/checksum-collision-work.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: hash_search() (match.c) spent O(chain length) work at every file offset whenever a rolling checksum collided with many basis blocks -- trivially many for a malicious generator, and naturally many in disk/VM images with long runs of identical blocks.  A 40000-block basis sharing one weak checksum took ~18.4s to sync 60KB before the 3.5.2 bounds, and the cost grows with the square of the file size (https://github.com/RsyncProject/rsync/issues/217, CVE-2026-119741).  Upstream now caps the per-offset chain scan (MAX_CHAIN_LEN) and skips the rest of the window after consecutive weak collisions, keeping collision runs O(file size / block length) without losing any match at the skip boundaries.
@@ -190,7 +190,7 @@ func runHashsearchCollisionTransfer(t *testing.T, src []byte, matchBasis bool, c
 	return rebuilt, fileSum, seed, matchCount
 }
 
-func TestUpstream_HashsearchCollisionSkip(t *testing.T) {
+func TestUpstream_ChecksumCollisionWork(t *testing.T) {
 	src := collisionSource()
 
 	// the collision flood: 40000 weak-identical, strong-distinct basis blocks against a source of plain fill; no block strong-matches, so the delta is the whole source as literals -- and producing it must stay fast, not walk a 40000-entry chain at every offset
@@ -206,7 +206,7 @@ func TestUpstream_HashsearchCollisionSkip(t *testing.T) {
 	}
 }
 
-func TestUpstream_HashsearchCollisionSkip_MatchesStillFound(t *testing.T) {
+func TestUpstream_ChecksumCollisionWork_MatchesStillFound(t *testing.T) {
 	src := collisionSource()
 
 	// positive control: the same shape of basis, but the blocks are the plain fill, so every full window strong-matches; the cap and the collision skip must not suppress those matches

@@ -377,9 +377,14 @@ func openRegular(fsys fs.FS, name string) (fs.File, fs.FileInfo, error) {
 
 // notSent tells the client that a file it asked for cannot be sent, and carries on (upstream send_files).
 func (st *transferState) notSent(ndx int32, entry fileEntry, cause error) error {
-	// a file which is not there has vanished, which is a warning; failing to open it for any other reason is an error
+	// a file which is not there has vanished, which is a warning, unless the directory it was listed under is gone too, which is the error of failing to go into that directory; failing to open it for any other reason is an error
 	if errors.Is(cause, fs.ErrNotExist) {
-		if err := st.vanished(entry.source); err != nil {
+		if dir, err := st.sourceDirError(entry); err != nil {
+			st.ioError |= protocol.IOERRGeneral
+			if err := st.fail("change_dir", dir, err); err != nil {
+				return err
+			}
+		} else if err := st.vanished(entry.source); err != nil {
 			return err
 		}
 	} else if err := st.fail("send_files failed to open", entry.source, cause); err != nil {
@@ -389,6 +394,24 @@ func (st *transferState) notSent(ndx int32, entry fileEntry, cause error) error 
 		return nil
 	}
 	return st.mw.SendMsg(mux.MsgNoSend, binary.LittleEndian.AppendUint32(nil, uint32(ndx)))
+}
+
+// sourceDirError reports why the directory which an entry was listed under can no longer be entered, or nil when it can.  That directory is the one a sender goes into before it opens a name there (the directory part of the argument which brought the entry in, upstream change_pathname), and the module's root for an argument with none.  It is only known for an entry whose path ends in its listed name, which is not so of one reached through a link, and that one is not checked.
+func (st *transferState) sourceDirError(entry fileEntry) (string, error) {
+	var dir string
+	switch {
+	case entry.source == entry.name:
+		dir = "."
+	case strings.HasSuffix(entry.source, "/"+entry.name):
+		dir = strings.TrimSuffix(entry.source, "/"+entry.name)
+	default:
+		return "", nil
+	}
+	info, err := fs.Stat(st.mod.FS, dir)
+	if err == nil && !info.IsDir() {
+		err = errors.New("not a directory")
+	}
+	return dir, err
 }
 
 // readFinalGoodbye consumes the generator's final NDX_DONE exchange (upstream read_final_goodbye): a plain int for proto < 29, a compressed NDX for proto 29+, and a double NDX_DONE with an echo for proto 31+.

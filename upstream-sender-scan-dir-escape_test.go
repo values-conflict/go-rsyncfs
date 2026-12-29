@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test sender-scan-dir-escape_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Skipped port: upstream testsuite test path/sender-scan-dir-escape.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // The upstream test: the sender lists a directory by opening its whole path, so a parent component which a hostile user flips to a link out of the transfer's root between the scan of the directory above and the opening of this one makes it list, and copy the entries of, a directory outside.  A link which is static is noticed and sent as a link, so the escape needs the race, which the test runs a flipper process for.

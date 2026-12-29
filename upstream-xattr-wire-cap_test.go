@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test xattr-wire-cap_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Skipped port: upstream testsuite test protocol/xattr-wire-cap.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // The upstream test: a malicious daemon (acting as the sender) puts an oversized per-value xattr datum_len in the file list it streams to a pulling client; the receiver's receive_xattr() (xattrs.c) must bound-check the length before reading the value ("xattr datum_len exceeds per-value limit").

@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-sender-selftest_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/protocol-sender.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test is: a self-test / bitrot guard for the pure-Python rsync sender the testsuite uses to push (possibly malformed) file lists at a real daemon.  It pins the encoder against the rsync binary under test by checking that the daemon's recv_file_entry() actually parses the encoded bytes: a well-formed flat file list parses with no flist error, and an entry whose name length is encoded as XMIT_LONG_NAME + an absurd varint trips recv_file_entry's "overflow: xflags=..." guard -- which is only reachable if the flags byte and the varint name length were read exactly, proving the encoder/decoder pair is aligned (a desync would error elsewhere, or not at all).
@@ -19,8 +19,8 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// TestUpstream_ProtoSenderSelftest_WellFormed: a well-formed flat file list round-trips FlistWriter → FlistReader with no flist error.
-func TestUpstream_ProtoSenderSelftest_WellFormed(t *testing.T) {
+// TestUpstream_ProtocolSender_WellFormed: a well-formed flat file list round-trips FlistWriter → FlistReader with no flist error.
+func TestUpstream_ProtocolSender_WellFormed(t *testing.T) {
 	for _, version := range []int{27, 30, 33} {
 		t.Run("proto"+strconv.Itoa(version), func(t *testing.T) {
 			entries := []*protocol.FlistEntry{
@@ -57,8 +57,8 @@ func TestUpstream_ProtoSenderSelftest_WellFormed(t *testing.T) {
 	}
 }
 
-// TestUpstream_ProtoSenderSelftest_Overflow: an XMIT_LONG_NAME entry whose varint name length is absurd must trip the ported recv_file_entry overflow guard, not a panic.
-func TestUpstream_ProtoSenderSelftest_Overflow(t *testing.T) {
+// TestUpstream_ProtocolSender_Overflow: an XMIT_LONG_NAME entry whose varint name length is absurd must trip the ported recv_file_entry overflow guard, not a panic.
+func TestUpstream_ProtocolSender_Overflow(t *testing.T) {
 	// flags 0x58 = XMIT_LONG_NAME | XMIT_SAME_UID | XMIT_SAME_GID (the upstream test's exact byte), then the absurd varint length 0x7fffff and two payload bytes (never read -- the guard fires before the suffix is)
 	var buf bytes.Buffer
 	if err := protocol.WriteVarint(&buf, 0x58); err != nil {

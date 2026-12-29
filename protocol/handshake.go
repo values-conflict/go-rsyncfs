@@ -76,11 +76,27 @@ type ModuleInfo struct {
 	Comment string
 }
 
-// WriteModuleList writes the tab-separated module listing followed by EXIT.
-// For proto < 25, the EXIT terminator is omitted (connection close signals end).
+// listingNameWidth is the least width of the name column of a module listing.
+const listingNameWidth = 15
+
+// listingRowSpace is the room a row of a module listing has in the buffer of the peers which read it, less the tab, newline, and NUL which they need as well.
+const listingRowSpace = 5120 - 3
+
+// WriteModuleList writes the tab-separated module listing followed by EXIT, as upstream's daemon does (.upstream/clientserver.c:1412-1444, `static void send_listing(int fd) ... }`).  The names are padded, by bytes, to 15, and from protocol 30 on to the longest name if that is more, unless a long comment would leave the row too long for the peer's buffer, when the name is padded only as far as the row has room for (and to 15 at the least).  For proto < 25, the EXIT terminator is omitted (connection close signals end).
 func WriteModuleList(w io.Writer, modules []ModuleInfo, version int) error {
+	width := listingNameWidth
+	if version >= 30 {
+		for _, m := range modules {
+			width = max(width, len(m.Name))
+		}
+	}
 	for _, m := range modules {
-		line := fmt.Sprintf("%-15s\t%s\n", m.Name, m.Comment)
+		pad := listingNameWidth
+		if len(m.Comment) < listingRowSpace-listingNameWidth {
+			pad = min(width, listingRowSpace-len(m.Comment))
+		}
+		// not a "%-*s", which counts runes where the daemon counts bytes
+		line := m.Name + strings.Repeat(" ", max(0, pad-len(m.Name))) + "\t" + m.Comment + "\n"
 		if _, err := io.WriteString(w, line); err != nil {
 			return err
 		}

@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test proto-hlink-flag-oob_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/hard-link-flag-bounds.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a heap out-of-bounds WRITE in recv_file_entry() (flist.c) -- a malicious sender that sets XMIT_HLINKED on a file even though the receiver was not invoked with -H.  recv_file_entry() reserved the hard-link extra slots only under preserve_hard_links, but used to set FLAG_HLINKED straight from the peer's xflags; HLINK_BUMP() then offset F_SUM() past the start of the allocation and the checksum read wrote attacker-controlled bytes below it.  The fix gates FLAG_HLINKED on preserve_hard_links.  The ASan redzone oracle is C-specific and does not port; the protocol rule it encodes does: the peer's XMIT_HLINKED flag without hard-link preservation on our side must be *ignored* -- not honored, not fatal -- so the field layout a non-`-H` daemon would emit still parses and the stream stays in sync.
@@ -17,8 +17,8 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// TestUpstream_ProtoHlinkFlagOob_Proto30: a proto-30 entry carries XMIT_HLINKED but the hard-link reference is not on the wire (the daemon did not abbreviate, the receiver has no -H) -- the reader with preservation off must parse the full entry and stay in sync.
-func TestUpstream_ProtoHlinkFlagOob_Proto30(t *testing.T) {
+// TestUpstream_HardLinkFlagBounds_Proto30: a proto-30 entry carries XMIT_HLINKED but the hard-link reference is not on the wire (the daemon did not abbreviate, the receiver has no -H) -- the reader with preservation off must parse the full entry and stay in sync.
+func TestUpstream_HardLinkFlagBounds_Proto30(t *testing.T) {
 	// entry 1: "h.txt" S_IFREG|0644 with XMIT_HLINKED, full layout
 	var b bytes.Buffer
 	b.Write(xflagsBytes30(protocol.XmitHlinked))
@@ -71,8 +71,8 @@ func TestUpstream_ProtoHlinkFlagOob_Proto30(t *testing.T) {
 	}
 }
 
-// TestUpstream_ProtoHlinkFlagOob_Proto28: the proto-28/29 incarnation -- XMIT_HLINKED on a regular file whose dev/ino pair is not on the wire; preservation off must not read the pair, and the list must end cleanly.
-func TestUpstream_ProtoHlinkFlagOob_Proto28(t *testing.T) {
+// TestUpstream_HardLinkFlagBounds_Proto28: the proto-28/29 incarnation -- XMIT_HLINKED on a regular file whose dev/ino pair is not on the wire; preservation off must not read the pair, and the list must end cleanly.
+func TestUpstream_HardLinkFlagBounds_Proto28(t *testing.T) {
 	// entry 1: "h.txt" S_IFREG|0644, XMIT_HLINKED (two-byte xflags form: [0x04, 0x02]), NO dev/ino pair on the wire
 	var b bytes.Buffer
 	b.Write(xflagsBytes30(protocol.XmitHlinked))
@@ -109,8 +109,8 @@ func TestUpstream_ProtoHlinkFlagOob_Proto28(t *testing.T) {
 	}
 }
 
-// TestUpstream_ProtoHlinkFlagOob_Counter: with preservation ON and the pair on the wire, the same flag is honored -- proving the gate selects the layout rather than skipping the field unconditionally.
-func TestUpstream_ProtoHlinkFlagOob_Counter(t *testing.T) {
+// TestUpstream_HardLinkFlagBounds_Counter: with preservation ON and the pair on the wire, the same flag is honored -- proving the gate selects the layout rather than skipping the field unconditionally.
+func TestUpstream_HardLinkFlagBounds_Counter(t *testing.T) {
 	// entry 1: "h.txt" S_IFREG|0644, XMIT_HLINKED, dev/ino pair present
 	//   (longint dev 7, longint ino 9 -- the proto-28/29 layout)
 	var b bytes.Buffer
@@ -154,8 +154,8 @@ func TestUpstream_ProtoHlinkFlagOob_Counter(t *testing.T) {
 	}
 }
 
-// TestUpstream_ProtoHlinkFlagOob_AbbrevGated checks that the reader also refuses the abbreviated proto-30 form when the reference is out of range (the hlink-gnum guard).
-func TestUpstream_ProtoHlinkFlagOob_AbbrevGated(t *testing.T) {
+// TestUpstream_HardLinkFlagBounds_AbbrevGated checks that the reader also refuses the abbreviated proto-30 form when the reference is out of range (the hlink-gnum guard).
+func TestUpstream_HardLinkFlagBounds_AbbrevGated(t *testing.T) {
 	// an abbreviated entry (name + varint ref only) sent to a reader WITHOUT preservation must NOT be parsed as abbreviated: the flag is ignored, so the reader consumes the full-entry fields from the bytes that follow, and the "reference" byte is just the size field
 	var b bytes.Buffer
 	b.Write(xflagsBytes30(protocol.XmitHlinked))

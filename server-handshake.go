@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
@@ -78,6 +80,18 @@ func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
 
 	// module selection
 	moduleName, err := protocol.ReadModuleRequest(rw)
+	if arg, ok := strings.CutPrefix(moduleName, earlyInputCmd); ok && err == nil {
+		// a client run with --early-input sends its file ahead of the module line, and a daemon with no "early exec" to hand it to reads it and goes on (upstream start_daemon_session)
+		n := cLong(arg)
+		if n <= 0 || n > maxEarlyInput {
+			_ = protocol.WriteError(rw, "invalid early_input length")
+			return nil, fmt.Errorf("invalid early_input length %q", arg)
+		}
+		if _, err := io.CopyN(io.Discard, rw, n); err != nil {
+			return nil, fmt.Errorf("read early input: %w", err)
+		}
+		moduleName, err = protocol.ReadModuleRequest(rw)
+	}
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, nil // clean disconnect
@@ -94,9 +108,14 @@ func (s *Server) doHandshake(rw io.ReadWriter) (*handshakeResult, error) {
 		}
 		return nil, nil
 	}
+	// #list is the one command a daemon knows, and any other line which starts with # is not a module name
+	if strings.HasPrefix(moduleName, "#") {
+		_ = protocol.WriteError(rw, "Unknown command '"+moduleName+"'")
+		return nil, fmt.Errorf("unknown command %q", moduleName)
+	}
 	selected := s.module(moduleName)
 	if selected == nil {
-		_ = protocol.WriteError(rw, "Unknown module")
+		_ = protocol.WriteError(rw, "Unknown module '"+moduleName+"'")
 		return nil, fmt.Errorf("unknown module %q", moduleName)
 	}
 	// upstream chdirs into the module path before the binary phase; a missing root is an @ERROR at this point
@@ -238,4 +257,24 @@ func authenticate(rw io.ReadWriter, mod *ServerModule, digest string) error {
 		return fmt.Errorf("authentication failed for user %q", username)
 	}
 	return nil
+}
+
+// earlyInputCmd starts the line with which a client run with --early-input announces its file, as in "#early_input=13".
+const earlyInputCmd = "#early_input="
+
+// maxEarlyInput is the most that file may hold, upstream's BIGPATHBUFLEN.
+const maxEarlyInput = 5120
+
+// cLong reads the number at the start of s as C's strtol(s, NULL, 10) does: after any white space, an optional sign and then digits, up to the first character which is not one, and 0 where there are none.  A number too large for an int64 is as large as one can be, which is all a bound needs to see.
+func cLong(s string) int64 {
+	s = strings.TrimLeft(s, " \t\n\v\f\r")
+	end := 0
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		end = 1
+	}
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	n, _ := strconv.ParseInt(strings.TrimPrefix(s[:end], "+"), 10, 64) // the limit it overflowed, or 0 where there were no digits
+	return n
 }

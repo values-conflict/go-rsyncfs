@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test wildmatch_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test transfer/wildmatch.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: wildmatch() is how a daemon reads the wildcards in a client's path arguments, and its rules are not those of a shell or of any Go package: "[!x]" and "[^x]" both negate a class, "[[:alpha:]]" names a class, "*" and "?" stop at a "/" which "**" crosses, and a malformed pattern matches nothing.  The test runs the C helper over wildtest.txt, 144 patterns which pin each of those rules and the recursion limits.

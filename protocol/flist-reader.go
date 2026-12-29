@@ -226,10 +226,10 @@ func (r *FlistReader) readEntryBody(xflags int) (*FlistEntry, error) {
 		entry.Mode = r.lastMode
 	}
 
-	// mode type validation (upstream recv_file_entry): reject type bits that are not one of the standard file types, so garbage modes cannot propagate into the file-type checks below unpredictably (mode 0 is the --delete-missing-args placeholder, which we never generate but still accept as inert)
+	// mode type validation (upstream recv_file_entry): reject type bits that are not one of the standard file types, so garbage modes cannot propagate into the file-type checks below unpredictably (mode 0 is the --delete-missing-args placeholder, which we never generate but still accept as inert; a Solaris door, 0o150000, and an event port or BSD whiteout, 0o160000, are file types which upstream only skips, so they are accepted here and the Client shows them as irregular)
 	if entry.Mode != 0 {
 		switch entry.Mode & 0o170000 {
-		case 0o100000, 0o040000, 0o120000, 0o020000, 0o060000, 0o010000, 0o140000:
+		case 0o100000, 0o040000, 0o120000, 0o020000, 0o060000, 0o010000, 0o140000, 0o150000, 0o160000:
 		default:
 			return nil, fmt.Errorf("invalid file mode %#o for %s", entry.Mode, entry.Name)
 		}

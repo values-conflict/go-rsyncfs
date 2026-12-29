@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test aligned_overflow_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/inplace-checksum-bounds.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: with --inplace, hash_search() (match.c) walks an "aligned block" index along behind the file offset so that it can prefer the basis block already sitting at that spot.  The index advanced once per block length without regard to how many blocks the basis had, so a source past 2 GiB against a tiny block length overflowed the signed 32-bit counter.  The fix bounds the index by the block count.
@@ -16,7 +16,7 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-func TestUpstream_AlignedOverflow(t *testing.T) {
+func TestUpstream_InplaceChecksumBounds(t *testing.T) {
 	block := dupBlock(0, 100)
 	src := make([]byte, 1<<20)
 	copy(src, block)

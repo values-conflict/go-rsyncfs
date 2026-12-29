@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test checksum-zero-blocklen_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test protocol/checksum-zero-blocklen.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test catches: a malicious RECEIVER (its generator) can put a count>0 / blength=0 checksum header on the receiver→sender path.  Upstream's read_sum_head() (io.c) used to hand that zero block length to the hash-table and block-size arithmetic without a guard, so the test pins the guard: "Invalid zero block length" (RERR_PROTOCOL), no crash.

@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Port of the upstream testsuite test ki62-io-error-mask_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Port of the upstream testsuite test transfer/io-error-mask.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // What the upstream test is for: a MSG_IO_ERROR frame carries a bitmask, which io.c ORs into the local io_error, and which is then sent on to the next peer in line.  Taken as it came, a malicious peer could set bits which mean nothing, and have them stored and passed along, so the fix keeps only the bits which are defined (IOERR_VALID_MASK).  The upstream test only kills a sender to see that the receiver exits with a status it knows, and says itself that it does not try the mask.
@@ -19,7 +19,7 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol/mux"
 )
 
-func TestUpstream_Ki62IoErrorMask(t *testing.T) {
+func TestUpstream_IoErrorMask(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name       string

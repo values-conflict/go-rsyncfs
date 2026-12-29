@@ -1,6 +1,6 @@
 package rsyncfs
 
-// Skipped port: upstream testsuite test sender-readlink-atfd_test.py (upstream rsync @ 41bbd895, "Prepare rsync 3.5.2").
+// Skipped port: upstream testsuite test path/sender-symlink-target-race.py (upstream rsync @ d22a46ce, "Release 3.5.3").
 // https://github.com/RsyncProject/rsync/pull/1141
 //
 // The upstream test: the sender reads the target of a symbolic link by its path, so a parent component of it which a hostile user flips between a directory and a link out of the module, in the moments between the scan and the read, makes it name a link which is not the module's.  The fix reads it through the directory it holds open.  The test races a flipper process against the sender until it either leaks the outside link or runs out of time.
