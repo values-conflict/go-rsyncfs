@@ -8,21 +8,28 @@ import (
 	"github.com/values-conflict/go-rsyncfs/protocol"
 )
 
-// countingConn tracks the traffic on a connection for the statistics exchange (upstream stats.total_read and stats.total_written).
+// countingConn tracks the traffic on a connection for the statistics exchange (upstream stats.total_read and stats.total_written), and the first failure of the transport, which is the end of any conversation with the peer.
 type countingConn struct {
 	rw            io.ReadWriter
 	read, written int64
+	failed        error
 }
 
 func (c *countingConn) Read(p []byte) (int, error) {
 	n, err := c.rw.Read(p)
 	c.read += int64(n)
+	if err != nil && c.failed == nil {
+		c.failed = err
+	}
 	return n, err
 }
 
 func (c *countingConn) Write(p []byte) (int, error) {
 	n, err := c.rw.Write(p)
 	c.written += int64(n)
+	if err != nil && c.failed == nil {
+		c.failed = err
+	}
 	return n, err
 }
 

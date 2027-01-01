@@ -962,6 +962,26 @@ Daemon → Generator: 0x00  (NDX_DONE as compressed NDX, echoed)
 - For proto < 29: server reads `read_int(f_in)` and verifies `NDX_DONE`.
 - For proto 29-30: server reads via `read_ndx_and_attrs()` and verifies `NDX_DONE`.
 
+### Ending after a failure (binary, mux-wrapped)
+
+**Direction:** Bidirectional
+
+**Wire format:**
+```
+failing side → peer:  MSG_ERROR_EXIT, 4 bytes: the exit status (LE int32)
+peer → failing side:  MSG_ERROR_EXIT, 4 bytes (the same status, from a generator or receiver) or none (from a sender)
+```
+
+**Source:** `.upstream/cleanup.c:263-275`, `exit_code != RERR_STREAMIO ... noop_io_until_death();` (the conditions), `.upstream/cleanup.c:265-271`, `if (protocol_version >= 31 || am_receiver) { ... send_msg_int(MSG_ERROR_EXIT, exit_code);`, `.upstream/io.c:1159-1160`, `if (!io_timeout) ... set_io_timeout(60);`, `.upstream/io.c:1162-1163`, `while (1) ... read_buf(iobuf.in_fd, buf, sizeof buf);` (`noop_io_until_death()`), `.upstream/io.c:877-878`, `if (kluge_around_eof == 2) ... exit_cleanup(0);`, `.upstream/io.c:2052-2058`, `} else if (protocol_version >= 31) { ... send_msg_int(MSG_ERROR_EXIT, val);`, `.upstream/io.c:2059-2064`, `} else { ... send_msg(MSG_ERROR_EXIT, "", 0, 0);`, `.upstream/io.c:2067-2069`, `/* Send a negative linenum so that we don't end up ... _exit_cleanup(val, __FILE__, 0 - __LINE__);` (the answer of the peer which reads it).
+
+**Details:**
+- **The failing side** sends its status when the status is not 0 and not one for which the peer cannot be told (`RERR_SOCKETIO`, `RERR_STREAMIO`, `RERR_SIGNAL1`, and `RERR_TIMEOUT` end without a message), and only from protocol 31 (a receiver does it at any protocol, to its own generator).  It then reads and discards what the peer sends until the connection ends (`noop_io_until_death()`), where an EOF is a clean exit and an I/O timeout of 60 seconds is set if the run has none.
+- **The wait** is what keeps the close from resetting the connection while input of the peer's is unread, since a reset can take the status from a peer which has not read it yet.
+- **The peer** which reads `MSG_ERROR_EXIT` answers it (from protocol 31, a generator or receiver with the same status and a sender with an empty frame, and a receiver which reads an empty one answers with an empty one) and exits with the status it read.  The exit is made with a negative line number, so that it does not send a second `MSG_ERROR_EXIT`, and it ends the connection, which ends the wait of the side which failed.
+- **The final goodbye** is left out of all of this: `shutting_down` is set when `read_final_goodbye()` starts (`.upstream/main.c:984`, `shutting_down = True;`) and by the generator when it sends its last `NDX_DONE` (`.upstream/main.c:1281`, `shutting_down = True;`), and it is one of the conditions of the message and the wait (`.upstream/cleanup.c:264`, `&& exit_code != RERR_TIMEOUT && !shutting_down) {`).  A daemon which refuses a packet there (`invalid packet at end of run`, which the receiver of a release before 3.5.3 provokes by asking for the next member of a hard link group once the phases are over) exits with `RERR_PROTOCOL` and tells the client nothing, so that the client ends with a status of its own.
+- **A daemon sender below protocol 31** sends nothing and does not wait: it exits, and the connection closes.
+- **The exit delay** is the only wait of those which send nothing: a server which exits with a status sleeps for 100 milliseconds before it closes its descriptors (`.upstream/cleanup.c:284-285`, `if (am_server && exit_code) ... msleep(100);`).  A client which has its own status to give reads what it was sent in that time, where a close at once resets the connection under it and can end it with `RERR_STREAMIO` (12) in place of its status.
+
 ### Module listing (`#list`) wire trace
 
 Trace for `rsync --list-only host::` (module listing, proto 32).  This is an alternative to the normal module selection -- the client sends `#list` instead of a module name.

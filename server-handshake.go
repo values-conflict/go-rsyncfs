@@ -18,6 +18,8 @@ import (
 // HandleConnection runs the full rsync daemon protocol on a single connection, sequentially: the pre-transfer handshake (greeting, module selection, auth, arguments, compat flags, algorithm negotiation, checksum seed), then the transfer phase.
 //
 // The rw is the underlying transport (TCP socket, pipe, etc).  The call blocks until the connection is complete; it returns nil for clean disconnects and #list requests, or an error that aborted the protocol.  A request asking for something which is not supported is refused with a message naming it, and that refusal is also returned.
+//
+// A conversation which fails after the handshake ends as upstream's does: from protocol 31 (outside the final goodbye) the client is told the exit status, and the call does not return until the client has answered or hung up, so that closing rw does not reset a connection with the client's last requests unread.  Where a client does neither, a deadline which the caller sets on rw ends the wait.  Any other failure returns after a delay of 100 ms, which gives a client the time to finish with its own status before the connection is closed under it.
 func (s *Server) HandleConnection(rw io.ReadWriter) error {
 	conn := &countingConn{rw: rw}
 	result, err := s.doHandshake(conn)

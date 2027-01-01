@@ -40,6 +40,9 @@ const (
 // ErrPayloadTooLarge is returned by a [Writer] for a payload which would not fit the 24-bit length field of a frame header (2^24-1 bytes, about 16MB), and is wrapped by the error of a [Reader] which meets a control message longer than [MaxControlPayload].
 var ErrPayloadTooLarge = errors.New("payload exceeds maximum frame size")
 
+// ErrPeerExit is the error of a [Reader] which reaches the peer's MSG_ERROR_EXIT, its word that it is ending the conversation.
+var ErrPeerExit = errors.New("peer reported an error exit")
+
 // Message codes matching upstream rsync enum msgcode.
 const (
 	MsgData        uint8 = 0   // raw data on the multiplexed stream
@@ -326,7 +329,7 @@ func (r *Reader) nextData() ([]byte, error) {
 			}
 			r.ioError |= binary.LittleEndian.Uint32(payload)
 		case MsgErrorExit:
-			return nil, r.fail(errors.New("peer reported an error exit"))
+			return nil, r.fail(ErrPeerExit)
 		default:
 			return nil, r.fail(&UnexpectedMsgError{Code: code, Payload: payload})
 		}

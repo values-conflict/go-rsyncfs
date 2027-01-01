@@ -144,7 +144,7 @@ type Reader struct {
 func NewReader(r io.Reader) *Reader
 
 // Read from the transparent buffer.  Fetches more MSG_DATA frames as needed.
-// MsgErrorExit fails the read.  Any other message the stream cannot absorb by itself (such as MsgNoSend) is consumed and returned as an *UnexpectedMsgError, after which reading may continue.  A failure which follows accumulated MSG_ERROR_XFER frames is a *XferError.
+// MsgErrorExit fails the read with ErrPeerExit.  Any other message the stream cannot absorb by itself (such as MsgNoSend) is consumed and returned as an *UnexpectedMsgError, after which reading may continue.  A failure which follows accumulated MSG_ERROR_XFER frames is a *XferError.
 func (r *Reader) Read(p []byte) (n int, err error)
 
 // RecvMsg reads a non-DATA message, skipping any pending MSG_DATA data.
@@ -184,6 +184,9 @@ func (r *Reader) WithXferDiags(err error) error
 // ErrPayloadTooLarge is returned by Writer when a single SendMsg payload would not fit in the header's 24-bit length field (max ~16MB per frame), and is wrapped by the error of a Reader which meets a control message of MaxControlPayload bytes or more ("multiplexing overflow"), which it refuses before reading any of it.
 // Neither end allocates what a frame header claims: a long payload is read in steps, so what is held follows what has arrived.
 var ErrPayloadTooLarge error
+
+// ErrPeerExit is the error of a Reader which reaches the peer's MSG_ERROR_EXIT, its word that it is ending the conversation.
+var ErrPeerExit error
 ```
 
 ## `protocol` -- low-level wire protocol
@@ -754,6 +757,7 @@ type ServerModule struct {
 // HandleConnection runs the full rsync daemon protocol on a single connection.
 // The rw is the underlying transport (TCP socket, pipe, etc).
 // Returns when the connection is complete or an error occurs.  A request for something unsupported is refused with a message naming it, and that refusal is also returned.
+// A conversation which fails after the handshake ends as upstream's does: from protocol 31 (outside the final goodbye) the client is told the exit status, and the call does not return until the client has answered or hung up, so that closing rw does not reset a connection with the client's last requests unread.  Where a client does neither, a deadline which the caller sets on rw ends the wait.  Any other failure returns after a delay of 100 ms, which gives a client the time to finish with its own status before the connection is closed under it.
 func (s *Server) HandleConnection(rw io.ReadWriter) error
 ```
 
@@ -943,7 +947,7 @@ The root `rsyncfs/` package composes `protocol/` primitives into the full handsh
 11. <- switch to multiplexed I/O: daemon->client channel always;
       client->daemon channel for proto >= 30 (mux reader)
 12. refuse pushes; read the filter list; refuse unsupported options and filter
-    rules (MSG_ERROR_XFER, then MSG_ERROR_EXIT from proto 31)
+    rules (MSG_ERROR_XFER, then the failure ends the connection as below)
 13. build the file list for the requested paths, and send it with its id lists
     and I/O errors; an empty list ends the connection here
 14. <- phase exchange + selector loop
@@ -959,6 +963,12 @@ The root `rsyncfs/` package composes `protocol/` primitives into the full handsh
 15. <- stats exchange (daemon -> client: 3 longints/varlong30 always, 5 from proto 29)
 16. <- final goodbye exchange from proto 24 (generator NDX_DONE; echo + second
     NDX_DONE from proto 31), answering any delete statistics
+17. a failure at any step from 12 on, unless the transport failed or the client
+    sent MSG_ERROR_EXIT itself (nothing is sent or waited for then): from proto
+    31, except in the final goodbye, MSG_ERROR_EXIT with the status (2, or 4 for
+    a refusal), then read and discard until the client answers in kind or hangs
+    up (at most 16 MiB); otherwise wait 100 ms, as upstream does before it exits
+    with a status, and return the error
 ```
 
 And for one `Client` operation:

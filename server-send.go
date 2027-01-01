@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"time"
 
 	"github.com/values-conflict/go-rsyncfs/protocol"
 	"github.com/values-conflict/go-rsyncfs/protocol/mux"
@@ -51,10 +52,31 @@ type transferState struct {
 
 	// the compressed NDX delta states span the whole connection (upstream keeps them in static variables)
 	inNdx, outNdx *protocol.NdxState
+
+	// shuttingDown is upstream shutting_down: the conversation is in its final goodbye
+	shuttingDown bool
 }
 
-// exitUnsupported is upstream RERR_UNSUPPORTED, the exit status for a refused request.
-const exitUnsupported = 4
+// The exit statuses which a client is told when a connection fails (upstream RERR_PROTOCOL and RERR_UNSUPPORTED).
+const (
+	exitProtocol    = 2
+	exitUnsupported = 4
+)
+
+// maxDrainBytes is how much a client may go on sending to a connection which has failed before the [Server] stops reading it.  What a client which is about to stop can have in flight is what the socket buffers of both ends hold, and this is well beyond that, while a client which never stops is not followed for long.
+const maxDrainBytes = 16 << 20
+
+// exitDelay is how long a conversation which failed waits before its connection is closed, when it has no wait of its own to give the peer its time (upstream msleep(100) in _exit_cleanup, for a server which exits with a status).
+const exitDelay = 100 * time.Millisecond
+
+// exitStatus is an error which has a status of its own to end the connection with, where any other is a failure of the protocol.
+type exitStatus struct {
+	code uint32
+	err  error
+}
+
+func (e *exitStatus) Error() string { return e.err.Error() }
+func (e *exitStatus) Unwrap() error { return e.err }
 
 // doServerSender runs the daemon-side transfer phase after the handshake:
 // filter list, file list, selector loop with data transfer, stats, and the final goodbye.  It is fully sequential -- the client's generator and the daemon exchange messages in a fixed order, so no concurrent read/write is needed (upstream do_server_sender in main.c).
@@ -91,6 +113,14 @@ func (s *Server) doServerSender(conn *countingConn, h *handshakeResult) error {
 	// push pending mux output to the wire before each read; upstream's iobuf does the same inside perform_io: whenever it blocks waiting for input it first writes the pending output, so an echo (an NDX_DONE reply, say) can never sit in the send buffer while the daemon blocks on the very read that the client is waiting on that echo to unblock
 	st.in = &flushBeforeRead{inner: st.in, flush: st.flush}
 
+	if err := st.serve(); err != nil {
+		return st.abort(err)
+	}
+	return nil
+}
+
+// serve is the conversation of the transfer phase, from the client's filter list to its last goodbye.
+func (st *transferState) serve() error {
 	// a client pushing to us sends no filter list unless it wants deletions, so refuse it before reading anything
 	if !st.req.sender {
 		reason := "pushing to this server is not supported"
@@ -135,18 +165,35 @@ func (s *Server) doServerSender(conn *countingConn, h *handshakeResult) error {
 	return st.flush()
 }
 
-// refuse tells the client why its request cannot be served and returns that as an error.
+// refuse tells the client why its request cannot be served and returns that as an error, which [transferState.abort] ends the connection with.
 func (st *transferState) refuse(reason string) error {
 	if err := st.mw.SendMsg(mux.MsgErrorXfer, logLine("ERROR: "+reason)); err != nil {
 		return fmt.Errorf("refusing request (%s): %w", reason, err)
 	}
-	// from protocol 31 on the client can be told to exit instead of waiting to find the connection gone
-	if st.ver >= 31 {
-		if err := st.mw.SendMsg(mux.MsgErrorExit, binary.LittleEndian.AppendUint32(nil, exitUnsupported)); err != nil {
-			return fmt.Errorf("refusing request (%s): %w", reason, err)
-		}
+	return &exitStatus{exitUnsupported, fmt.Errorf("refused request: %s", reason)}
+}
+
+// abort ends a connection which failed with err, as upstream's exit_cleanup does while its peer is still there, and returns err.  From protocol 31 the client is told the status in MSG_ERROR_EXIT (a failure of the protocol, unless err has a status of its own), and is then read until it answers in kind or hangs up (upstream noop_io_until_death, cleanup.c:262-276).  The wait is what keeps the close from resetting a connection with requests of the client's still unread, which can take the status from the client before it has read it.  Where a client neither answers nor hangs up, the wait ends with the deadline which the caller has set on the transport.
+//
+// Nothing is sent, and nothing waited for, when the transport has failed (upstream leaves out RERR_SOCKETIO and RERR_STREAMIO), or when the client has said that it is leaving (upstream answers that itself, and the client is waiting for the close).  Below protocol 31, and in the final goodbye (upstream shutting_down, where the client is waiting for the close and has its own status by then), a daemon sender just exits, after the delay which it takes upstream to do so (exitDelay): a close at once resets the connection under a client which has not yet finished with it, and gives it a stream error in place of its own status.
+func (st *transferState) abort(err error) error {
+	if st.traffic.failed != nil || errors.Is(err, mux.ErrPeerExit) {
+		return err
 	}
-	return fmt.Errorf("refused request: %s", reason)
+	if st.ver < 31 || st.shuttingDown {
+		time.Sleep(exitDelay)
+		return err
+	}
+	code := uint32(exitProtocol)
+	var status *exitStatus
+	if errors.As(err, &status) {
+		code = status.code
+	}
+	if st.mw.SendMsg(mux.MsgErrorExit, binary.LittleEndian.AppendUint32(nil, code)) != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(st.in, maxDrainBytes)) // ends at the client's answer or hangup, or at the first failure of the stream
+	return err
 }
 
 // flushBeforeRead wraps a reader and pushes pending mux output to the wire before each read that would otherwise block on the transport.
@@ -420,6 +467,7 @@ func (st *transferState) readFinalGoodbye() error {
 	if st.ver < 24 {
 		return nil
 	}
+	st.shuttingDown = true
 	first, err := st.readGoodbyeNdx()
 	if err != nil {
 		return fmt.Errorf("read final goodbye: %w", err)

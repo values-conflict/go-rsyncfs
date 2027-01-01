@@ -25,9 +25,10 @@ func serve(t *testing.T, s *Server, server, client io.ReadWriteCloser) <-chan er
 	return done
 }
 
-// serverResult returns what the server made of a connection, which it must be finished with once nothing else can happen.  It is only for use inside a bubble.
+// serverResult returns what the server made of a connection, which it must be finished with once nothing else can happen, and once the moment which a server gives a failed conversation before it closes (see [exitDelay]) has passed.  It is only for use inside a bubble.
 func serverResult(t *testing.T, done <-chan error) error {
 	t.Helper()
+	time.Sleep(exitDelay)
 	synctest.Wait()
 	select {
 	case err := <-done:
